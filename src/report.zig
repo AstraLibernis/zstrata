@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: LGPL-3.0-or-later
 // Copyright (C) 2026 AstraLibernis
 
 //! One CSV schema for every probe on every device, so the page can put CPU, link and GPU
@@ -6,6 +6,7 @@
 //! those columns empty.
 
 const std = @import("std");
+const builtin = @import("builtin");
 
 /// What the GPU driver says it compiled (null on the CPU, or when the driver has no such
 /// statistic): registers and spills per lane, scratch memory, shared memory per workgroup,
@@ -36,9 +37,10 @@ pub const Row = struct {
 
 pub const header = "device,probe,variant,x,y,value,unit,ms,vgprs,sgprs,spilled_vgprs,scratch_bytes,lds_bytes,subgroups_per_simd,vopd,smem\n";
 
-/// Progress lines on stderr. Off in tests: the test runner counts any stderr output as a
-/// failure.
-pub var progress = true;
+/// Progress lines on stderr; off by default in any test build (the test runner fails on any
+/// stderr output, and the tests of projects that use this library cannot reach this
+/// variable).
+pub var progress = !builtin.is_test;
 
 pub fn note(comptime fmt: []const u8, args: anytype) void {
     if (progress) std.debug.print(fmt, args);
