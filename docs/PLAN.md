@@ -193,6 +193,30 @@ era 3 row in `eras.tsv`. `tools/page.zig` must skip `meta` rows before the page 
 - **Gate:** era 3 is in `eras.tsv`, every A/B has a `measurements.md` entry, and the tools read
   the new columns.
 
+### Screen-on session (owed; needs the owner at the PC)
+Everything below was measured with the screen off (owner away, 2026-11-30), where the GPU memory
+clock idles at 96 MHz. To do in one sitting, with screen locking blocked (Power and Battery
+icon -> "Manually block sleep and screen locking") and everything else closed. A run's `meta`
+rows must then read `screens-on` 1 or more at start and end.
+1. **`--try chase-settle` A/B again** (`gpu --only chase`, off and on alternated, 3 rounds).
+   Screen off it left the medians alone and took rows under 2% spread from 25 to 56 of 70. Keep
+   the settle run if that holds with the screen on; then remove the switch either way.
+2. **Era 3 baseline: 4 full runs** (runs 57-60) of the final code, with their row in
+   `docs/data/eras.tsv` in the same commit (`zig build archive` checks it). This is also the
+   screen-on baseline owed since step 0.
+3. **Checks on that set:** `zig build spread`; `zig build ceiling -- --mix-eras` against Windows
+   runs 23-26; `zig build gate -- --mix-eras` against runs 53-56 to see what the screen and the
+   era 3 changes moved. Note the `binary` hash next to the rows that have two values
+   (`cpu/branch/predictable`, `cpu/stream/read-all-threads` 4 KiB, `cross/map/cpu-1` 1-4 KiB).
+4. **EPP:** one 4-run set on `balance_performance` (the host switches it) for the open ceiling
+   gap (`cross/map/cpu-all` 64-256 KiB, `cross/trees/gpu-with-transfer` 256 KiB), then back.
+5. **Screen-off findings that would enter the playbook** (step 5) need a screen-on repeat
+   first: huge-page link buffers (large transfers faster, small copies slower) and the
+   `cross/map` dependence on how the count grows. Their `--try` switches were removed after the
+   decision; put one back only for a finding that is going to be written into a rule.
+6. Then steps 5 and 6.
+About 30 minutes of machine time without item 4.
+
 ### 4. Library promises (2026-11-30; CI and zstrata-bench wait for the owner)
 **Done:** two modules, `zstrata` (Pool, simd, sort, mem) and `gpu` (the Vulkan layer; `gpu.vk`
 and the exported `vulkan` module are its bindings). zstrata's own program reaches the library
@@ -204,8 +228,9 @@ promised. `zig build consumers` tests zneuro, zstrata-bench and zscour against t
 CI for `test-lib` on Linux and Windows is written (`docs/ci/test-lib.yml`) but **not active**:
 the sandbox token may not push to `.github/workflows` (no `workflow` scope); the owner moves
 the file there, and it has not run yet, so Windows is unproven. zneuro uses the modules from its pin
-on. **A project that built `src/gpu.zig` by path breaks at this commit** (the file now imports
-`zstrata`); it must switch to the modules when it moves its pin.
+on. A project that builds `src/gpu.zig` by path still works at this commit (zstrata-bench's old
+build passes against it: the changed import in `cpu/host.zig` is not reached from the code it
+uses), but that is luck, not a promise; the modules are.
 **Waiting:** zstrata-bench is pinned to zstrata 0.1.0 (975c365); its switch is ready on its
 local branch `named-modules` and passes, but moving a benchmark's pin across S9 and S10 changes
 the code it measures, so the owner decides when.
