@@ -27,7 +27,8 @@ const clock = @import("../cpu/probes.zig");
 const cpu_host = @import("../cpu/host.zig");
 const gpu_probes = @import("../gpu/probes.zig");
 const Lab = gpu_probes.Lab;
-const Pool = @import("../cpu/pool.zig").Pool;
+const Pool = @import("zstrata").Pool;
+const mem = @import("zstrata").mem;
 
 const spv = struct {
     const saxpy align(@alignOf(u32)) = @embedFile("saxpy.spv").*;
@@ -38,12 +39,16 @@ const spv = struct {
 const batch_ns = 10e6;
 const reps = 5;
 
-/// µs per call of `r.run()`: median over `reps` batches, each repeated to ~batch_ns.
-fn timeIt(r: anytype, quick: bool) !f64 {
+/// Time per call of `r.run()` (ns): `reps` batches, each repeated to ~batch_ns.
+/// Not `common.calibrated` on purpose: with its growth rule (x8/x2, then scaled) the `map` rows
+/// ran 12-74% slower (cpu-1 16-64 KiB, gpu-resident 16-64 MiB), across two builds and then in
+/// one build with the rule switched (2026-11-30, docs/measurements.md). Why the count's path
+/// matters is not known.
+fn timeIt(r: anytype, quick: bool) !report.Time {
     if (quick) {
         const t0 = clock.nowNs();
         try r.run();
-        return @as(f64, @floatFromInt(clock.nowNs() - t0)) / 1e3;
+        return .once(@floatFromInt(clock.nowNs() - t0));
     }
     var k: u64 = 1;
     while (true) {
@@ -59,15 +64,26 @@ fn timeIt(r: anytype, quick: bool) !f64 {
         for (0..k) |_| try r.run();
         x.* = @as(f64, @floatFromInt(clock.nowNs() - t0)) / @as(f64, @floatFromInt(k));
     }
-    return report.median(&xs) / 1e3;
+    return .of(&xs);
 }
 
-/// GPU kernel time alone, µs: median of `reps` dispatches timed by GPU timestamps.
-fn kernelTime(lab: *Lab, pipe: *const gpu.ComputePipeline, push: *const anyopaque, groups: u32, quick: bool) !f64 {
+/// The job with its data already on the GPU: one dispatch and its wait, nothing copied.
+const Resident = struct {
+    rig: *Rig,
+    pipe: *const gpu.ComputePipeline,
+    push: *const anyopaque,
+    groups: u32,
+    fn run(s: @This()) !void {
+        try submit(s.rig.lab, s.pipe, s.push, s.groups, s.rig.output.handle, null, 0);
+    }
+};
+
+/// GPU kernel time alone (ns): `reps` dispatches timed by GPU timestamps.
+fn kernelTime(lab: *Lab, pipe: *const gpu.ComputePipeline, push: *const anyopaque, groups: u32, quick: bool) !report.Time {
     var xs: [reps]f64 = undefined;
     const n: usize = if (quick) 1 else reps;
     for (xs[0..n]) |*x| x.* = try lab.once(pipe, push, groups);
-    return report.median(xs[0..n]) / 1e3;
+    return .of(xs[0..n]);
 }
 
 const dl_hv: vk.MemoryPropertyFlags = .{ .device_local = true, .host_visible = true, .host_coherent = true };
@@ -88,8 +104,8 @@ fn submit(lab: *Lab, pipe: *const gpu.ComputePipeline, push: *const anyopaque, g
     try lab.cmds.submitAndWait(ctx);
 }
 
-fn row(out: *std.Io.Writer, task: []const u8, variant: []const u8, x: u64, us: f64) !void {
-    try report.write(out, .{ .device = "cross", .probe = task, .variant = variant, .x = @floatFromInt(x), .value = us, .unit = "us", .ns = us * 1e3 });
+fn row(out: *std.Io.Writer, task: []const u8, variant: []const u8, x: u64, t: report.Time) !void {
+    try report.write(out, .{ .device = "cross", .probe = task, .variant = variant, .x = @floatFromInt(x), .value = t.ns / 1e3, .unit = "us", .ns = t.ns, .time = t });
 }
 
 fn ceilDiv(a: u64, b: u64) u32 {
@@ -165,10 +181,12 @@ fn probeMap(gpa: std.mem.Allocator, rig: *Rig, out: *std.Io.Writer) !void {
     const lab = rig.lab;
     const ns: []const u64 = if (rig.quick) &.{ 1 << 10, 64 << 10 } else &.{ 1 << 10, 4 << 10, 16 << 10, 64 << 10, 256 << 10, 1 << 20, 4 << 20, 16 << 20, 64 << 20 };
     const max = ns[ns.len - 1];
-    const x = try gpa.alloc(f32, max);
-    defer gpa.free(x);
-    const y = try gpa.alloc(f32, max);
-    defer gpa.free(y);
+    // Page-aligned, 2 MiB pages on Linux (lib/mem.zig): the CPU side reads and writes these 64
+    // bytes at a time.
+    const x = try mem.allocBig(f32, max, .huge);
+    defer mem.freeBig(f32, x);
+    const y = try mem.allocBig(f32, max, .huge);
+    defer mem.freeBig(f32, y);
     for (x, 0..) |*v, i| v.* = @floatFromInt(i % 1000);
     var pipe = try lab.pipeline(&spv.saxpy, &.{ rig.input.handle, rig.output.handle }, 12, .{ .subgroup_size = 64 });
     defer pipe.deinit(lab.ctx);
@@ -191,15 +209,6 @@ fn probeMap(gpa: std.mem.Allocator, rig: *Rig, out: *std.Io.Writer) !void {
                 s.p.parallelFor(s.c.x.len, @ptrCast(@constCast(s.c)), mapTask, 16 << 10);
             }
         };
-        const Resident = struct {
-            r: *Rig,
-            pp: *const gpu.ComputePipeline,
-            push: *const Push,
-            g: u32,
-            fn run(s: @This()) !void {
-                try submit(s.r.lab, s.pp, s.push, s.g, s.r.output.handle, null, 0);
-            }
-        };
         const Transfer = struct {
             r: *Rig,
             pp: *const gpu.ComputePipeline,
@@ -220,7 +229,7 @@ fn probeMap(gpa: std.mem.Allocator, rig: *Rig, out: *std.Io.Writer) !void {
         const tr: Transfer = .{ .r = rig, .pp = &pipe, .push = &push, .g = groups, .x = x[0..n], .y = y[0..n] };
         try row(out, "map", "gpu-with-transfer", n, try timeIt(tr, rig.quick));
         if (!std.mem.eql(f32, want, y[0..n])) return error.MapMismatch;
-        try row(out, "map", "gpu-resident", n, try timeIt(Resident{ .r = rig, .pp = &pipe, .push = &push, .g = groups }, rig.quick));
+        try row(out, "map", "gpu-resident", n, try timeIt(Resident{ .rig = rig, .pipe = &pipe, .push = &push, .groups = groups }, rig.quick));
         try row(out, "map", "gpu-kernel", n, try kernelTime(lab, &pipe, &push, groups, rig.quick));
     }
 }
@@ -268,11 +277,11 @@ fn probeTrees(gpa: std.mem.Allocator, rig: *Rig, out: *std.Io.Writer) !void {
     const max = rs[rs.len - 1];
     var rng = std.Random.DefaultPrng.init(11);
     const rand = rng.random();
-    const x = try gpa.alloc(f32, max * features);
-    defer gpa.free(x);
+    const x = try mem.allocBig(f32, max * features, .huge);
+    defer mem.freeBig(f32, x);
     for (x) |*v| v.* = rand.float(f32);
-    const y = try gpa.alloc(f32, max);
-    defer gpa.free(y);
+    const y = try mem.allocBig(f32, max, .huge);
+    defer mem.freeBig(f32, y);
 
     // The forest lives on the GPU for the whole probe (a trained model): uploaded once.
     var fbuf = try gpu.Buffer.init(ctx, tree_count * inner_nodes * 4, usage, dl_hv, .{});
@@ -318,15 +327,6 @@ fn probeTrees(gpa: std.mem.Allocator, rig: *Rig, out: *std.Io.Writer) !void {
                 s.p.parallelFor(s.c.y.len, @ptrCast(@constCast(s.c)), treeTask, 64);
             }
         };
-        const Resident = struct {
-            rg: *Rig,
-            pp: *const gpu.ComputePipeline,
-            push: *const Push,
-            g: u32,
-            fn run(s: @This()) !void {
-                try submit(s.rg.lab, s.pp, s.push, s.g, s.rg.output.handle, null, 0);
-            }
-        };
         const Transfer = struct {
             rg: *Rig,
             pp: *const gpu.ComputePipeline,
@@ -346,7 +346,7 @@ fn probeTrees(gpa: std.mem.Allocator, rig: *Rig, out: *std.Io.Writer) !void {
         defer gpa.free(want);
         try row(out, "trees", "gpu-with-transfer", r, try timeIt(Transfer{ .rg = rig, .pp = &pipe, .push = &push, .g = groups, .x = x[0 .. r * features], .y = y[0..r] }, rig.quick));
         if (!std.mem.eql(f32, want, y[0..r])) return error.TreesMismatch;
-        try row(out, "trees", "gpu-resident", r, try timeIt(Resident{ .rg = rig, .pp = &pipe, .push = &push, .g = groups }, rig.quick));
+        try row(out, "trees", "gpu-resident", r, try timeIt(Resident{ .rig = rig, .pipe = &pipe, .push = &push, .groups = groups }, rig.quick));
         try row(out, "trees", "gpu-kernel", r, try kernelTime(lab, &pipe, &push, groups, rig.quick));
     }
 }
@@ -419,15 +419,6 @@ fn probeChains(gpa: std.mem.Allocator, rig: *Rig, out: *std.Io.Writer, long: boo
                 s.p.parallelFor(s.c.y.len, @ptrCast(@constCast(s.c)), chainTask, 16);
             }
         };
-        const Resident = struct {
-            rg: *Rig,
-            pp: *const gpu.ComputePipeline,
-            push: *const Push,
-            g: u32,
-            fn run(s: @This()) !void {
-                try submit(s.rg.lab, s.pp, s.push, s.g, s.rg.output.handle, null, 0);
-            }
-        };
         const Transfer = struct {
             rg: *Rig,
             pp: *const gpu.ComputePipeline,
@@ -445,7 +436,7 @@ fn probeChains(gpa: std.mem.Allocator, rig: *Rig, out: *std.Io.Writer, long: boo
         defer gpa.free(want);
         try row(out, task, "gpu-with-transfer", v, try timeIt(Transfer{ .rg = rig, .pp = &pipe, .push = &push, .g = groups, .y = y[0..m] }, rig.quick));
         if (!std.mem.eql(f32, want, y[0..m])) return error.ChainsMismatch;
-        try row(out, task, "gpu-resident", v, try timeIt(Resident{ .rg = rig, .pp = &pipe, .push = &push, .g = groups }, rig.quick));
+        try row(out, task, "gpu-resident", v, try timeIt(Resident{ .rig = rig, .pipe = &pipe, .push = &push, .groups = groups }, rig.quick));
         try row(out, task, "gpu-kernel", v, try kernelTime(lab, &pipe, &push, groups, rig.quick));
     }
 }
@@ -519,15 +510,6 @@ fn probeNets(gpa: std.mem.Allocator, rig: *Rig, out: *std.Io.Writer) !void {
                 s.p.parallelFor(s.c.y.len, @ptrCast(@constCast(s.c)), netTask, 1);
             }
         };
-        const Resident = struct {
-            rg: *Rig,
-            pp: *const gpu.ComputePipeline,
-            push: *const Push,
-            g: u32,
-            fn run(s: @This()) !void {
-                try submit(s.rg.lab, s.pp, s.push, s.g, s.rg.output.handle, null, 0);
-            }
-        };
         const Transfer = struct {
             rg: *Rig,
             pp: *const gpu.ComputePipeline,
@@ -548,7 +530,7 @@ fn probeNets(gpa: std.mem.Allocator, rig: *Rig, out: *std.Io.Writer) !void {
         try row(out, "nets", "gpu-with-transfer", n, try timeIt(Transfer{ .rg = rig, .pp = &pipe, .push = &push, .g = groups, .w = nc.w, .y = y[0..n] }, rig.quick));
         // Different summation order and tanh on each side: compare within a tolerance.
         for (want, y[0..n]) |a, b| if (!(@abs(a - b) <= 1e-4 * net_inputs)) return error.NetsMismatch;
-        try row(out, "nets", "gpu-resident", n, try timeIt(Resident{ .rg = rig, .pp = &pipe, .push = &push, .g = groups }, rig.quick));
+        try row(out, "nets", "gpu-resident", n, try timeIt(Resident{ .rig = rig, .pipe = &pipe, .push = &push, .groups = groups }, rig.quick));
         try row(out, "nets", "gpu-kernel", n, try kernelTime(lab, &pipe, &push, groups, rig.quick));
     }
 }

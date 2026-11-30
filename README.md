@@ -8,7 +8,8 @@ other projects are checked against, so it depends on none of them (its thread po
 - **cpu**: the core clock (one core busy, all busy), vector width (scalar → AVX-512) ×
   independent chains, threads and SMT, cache and RAM
   latency/bandwidth, branch prediction, cost of handing work to threads (spawn with Zig's
-  default and a 1 MiB stack, pool round trips hot and after idle), first-touch memory
+  default and a 1 MiB stack, pool round trips hot and after idle), first-touch memory (on
+  Linux with 2 MiB and with 4 KiB pages)
 - **link**: CPU ↔ GPU: staged vs direct (resizable BAR) uploads, downloads, the fixed cost of
   one GPU round trip and where it goes (recording, waiting: block / spin / hybrid), what each
   wait costs the CPU on a long job, batching many dispatches into one submit, and one trip
@@ -30,6 +31,7 @@ zig build run -Doptimize=ReleaseFast -- all > docs/data/strata.csv   # everythin
 zig build run -Doptimize=ReleaseFast -- cpu --only alu,chase         # some probes (no check)
 zig build run -Doptimize=ReleaseFast -- all --no-check               # full run without the check
 zig build run -Doptimize=ReleaseFast -- all --no-throttle            # opt out of Windows power throttling
+zig build run -Doptimize=ReleaseFast -- all --gpu-warm               # Linux: hold the GPU clock up (see playbook rule 16)
 zig build test                                                       # Debug: every probe, small sizes
 zig-out/bin/zstrata --device-info    # which driver answers, compute limits, heaps, extensions
 zig-out/bin/zstrata gpu --list-stats # the per-shader statistics this driver reports
@@ -40,14 +42,25 @@ zig-out/bin/zstrata gpu --list-stats # the per-shader statistics this driver rep
 - What to do in other projects to stay fast (measured, both OSes):
   [`docs/speed-playbook.md`](docs/speed-playbook.md)
 - Page: `docs/page/strata.html` (rebuild: `zig build page`)
-- Run-to-run spread: `zig build spread -- docs/data/runs/run*.csv`
+- Run-to-run spread: `zig build spread -- docs/data/runs/run5[3-6]-*.csv` (the runs of one set)
+- Results archive: every run is kept in `docs/data/runs`; `docs/data/eras.tsv` says which runs
+  are repeats of each other and what changed between sets. The tools refuse to mix sets or
+  eras unless given `--mix-eras`
+- Two sets of runs against each other (`tools/compare.zig`): `zig build gate -- BEFORE... --
+  AFTER...` (rows that moved beyond run-to-run noise), `zig build cmp -- REFERENCE... -- OURS...`
+  (per-row medians), `zig build ceiling -- REFERENCE... -- OURS...` (is the ceiling target of
+  `docs/PLAN.md` met), `zig build archive` (is every kept run in the era log; part of
+  `zig build test`)
 
 Runs on Linux and Windows from the same source; OS-specific calls sit behind
 `src/cpu/host.zig` (clock, pinning, sleep, topology, thread CPU time), `src/cpu/pool.zig`
 (sleeping workers) and the loader in `src/gpu.zig`.
 
 - **Linux:** Vulkan through RADV, using the persisted stack in `~/.local/vulkan`
-  (`tools/env.sh`; `VKPREFIX` overrides).
+  (`tools/env.sh`; `VKPREFIX` overrides). `tools/linux/` has the helpers behind the Linux
+  findings: `clkrun.py` (a run with the GPU clock beside every row), `pstate.py` (hold
+  amdgpu's stable pstate), `poolperf.zig` (pool round trip with hardware
+  counters).
 - **Windows:** AMD's driver (it ships `vulkan-1.dll`). The build needs `glslc` from shaderc at
   `%USERPROFILE%\.local\shaderc\bin` (`VKPREFIX` overrides); the tests need the Khronos
   validation layer at `%USERPROFILE%\.local\vk-layers` (`VKLAYERS` overrides). Both are
@@ -62,21 +75,45 @@ Runs on Linux and Windows from the same source; OS-specific calls sit behind
 
 ## As a library
 
-Other projects can import the parts that measured fastest (`src/lib.zig`):
+Other projects import two modules. What is promised: these names and what they do, on this
+machine's CPU and GPU, on Linux and Windows. What is not: other GPUs, and anything under
+`tools/linux`. The files behind the modules may move; import the modules, not the files.
+
+**`zstrata`** (`src/lib.zig`), the parts that measured fastest; needs nothing but std:
 
 - `Pool`: the thread pool (`parallelFor` over a range; `chunkFor` says how the range is cut).
+  One submitter at a time: no concurrent or nested `parallelFor` calls on the same pool.
 - `simd`: the vector width for the CPU being built for, and a multiply-add that is fused only
   where the CPU has the instruction.
 - `sort`: radix sorts for unsigned integers, for floats, and for row indices ordered by a
   float column.
+- `mem`: `allocBig` / `freeBig`, big buffers page-aligned and, on Linux, on 2 MiB pages
+  (playbook rules 14 and 15).
 
-In the other project's `build.zig`:
+**`gpu`** (`src/gpu.zig`), the Vulkan layer the probes run on: context, buffers, compute
+pipelines with driver statistics, command recording, waits, timestamps. `gpu.vk` is the Vulkan
+bindings it is built with (also exported as the module `vulkan`), so a project and this layer
+share one copy.
+
+In the other project's `build.zig`, for the library alone:
 
     const zstrata = b.dependency("zstrata", .{ .target = target, .optimize = optimize, .@"lib-only" = true });
     exe.root_module.addImport("zstrata", zstrata.module("zstrata"));
 
-`lib-only` leaves out the measuring program, so neither the Vulkan packages nor the shader
-compiler are needed. `zig build test-lib` runs the library's tests without a GPU.
+`lib-only` fetches neither the Vulkan packages nor needs the shader compiler. With the GPU
+layer:
+
+    const zstrata = b.dependency("zstrata", .{ .target = target, .optimize = optimize, .program = false });
+    exe.root_module.addImport("zstrata", zstrata.module("zstrata"));
+    exe.root_module.addImport("gpu", zstrata.module("gpu"));
+
+`program = false` leaves out the measuring program (and its need for `glslc`). Link libc in
+the importing module: the Vulkan loader is opened with the system's own loader.
+
+`zig build test-lib` runs the library's tests without a GPU. A CI workflow that runs it on
+Linux and Windows is written but not switched on (`docs/ci/test-lib.yml`). `zig build consumers` runs the tests of the projects next
+to this checkout that import it (zneuro, zstrata-bench, zscour) against this checkout: run it
+before a commit they will be moved to.
 
 ## Licence
 
@@ -92,6 +129,13 @@ off in test builds); `gpu.validation_messages` counts validation warnings and er
 
 ## Versions
 
+- **Unreleased** (branch `linux-parity`, 2026-11-26): native Linux against Windows. `mem` in
+  the library; `--gpu-warm` and `src/gpu/warm.zig` (keeps the GPU clock up on Linux);
+  `Context.aux_queue` (a second compute queue where the driver has one); the `chains`, `chase`
+  and `fma` shaders do several steps per loop round, so their GPU rows are not comparable
+  with runs made before; `alloc` gains `*-small-pages` rows on Linux; `tools/linux/`. 2026-11-27: `cpu,chase` rings
+  under 2 MiB are cut from a huge page on Linux (rows under 2 MiB not comparable with earlier Linux
+  runs); `link,download` gains `gpu-copy-only` and `copy-out-only`; the Linux ceiling target.
 - **0.2.0** (2026-11-25): `report.progress` defaults to off in any test build; the Vulkan
   loader's notes are dropped unless `gpu.show_loader_notes` is set; the missing-validation-layer
   warning names `VK_ADD_LAYER_PATH` on Windows and `tools/env.sh` elsewhere.

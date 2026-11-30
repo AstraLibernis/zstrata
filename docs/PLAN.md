@@ -44,9 +44,208 @@ projects. New rows: hybrid fence wait, CPU cost of each wait, batching dispatche
 from shared memory (`lds4`) and from buffers (`mem4`), spawn with a 1 MiB stack. Results and
 how to apply them: `docs/speed-playbook.md`.
 
+## S9 Native Linux, gaps against Windows ✓ (2026-11-26)
+**Owner:** test on Linux; find, prove and fix what trails Windows. 4 runs before (run29-32),
+4 after with the warmer (run33-36), 4 after without (run37-40): aligned 2 MiB-page buffers (`lib/mem.zig`), the GPU keep-warm job
+(`--gpu-warm`, `gpu/warm.zig`), loops unrolled in `chains`, `chase` and `fma` shaders.
+`measurements.md`, "Linux gaps" and "Ceiling experiments"; playbook rules 14-18.
+Since 2026-11-27 the custom GPU profile (GFXCLK min active 3300) replaces the warmer in runs
+(`tools/linux/fullruns.sh`; runs 41-48). Gaps are tracked against the ceiling target below. Open
+outside it:
+- Windows rerun with the current code (new shaders: alu, lanes, occupancy, gpu chase, chains GPU
+  rows; the chase rings under 2 MiB on huge pages; the download split)
+- the two rows that moved with the 2026-11-27 evening reboot (EPP), and whether the custom GPU
+  profile stays the default: it now costs 10-17% on tiny GPU kernels and 25% on CPU reads of VRAM
+- core and memory clock both up (needs `pp_dpm_mclk`)
+- the page (`docs/page/strata.html`) and `docs/data/strata.csv` still show the 2026-10-15
+  container run
+
+## Ceiling target (Linux against Windows, set 2026-11-27)
+The target is **parity with Windows on the same machine, not beating it**. Rows where Linux is
+ahead are never work items. Check: `zig build ceiling -- <4 Windows runs> -- <4 Linux runs>`
+(today: runs 23-26 against 41-44); exit 0 = met.
+
+- **Met when**, with 4 runs per side: no probe/variant (3+ rows) with a median Windows advantage
+  over 1.05x, and no row over 1.10x whose runs do not overlap. The exception is a gap listed in
+  `docs/ceiling-exceptions.tsv` whose cause lies outside this code (`power`, `driver`,
+  `permission`) or that is `tried`.
+- **Each open gap gets one bounded experiment** (one named hypothesis, one A/B, a
+  `measurements.md` entry). If it does not close the gap, list it as `tried` and stop. No second
+  round unless new evidence names a new cause.
+- **A change counts** only when it beats the noise in repeat runs (non-overlapping ranges over
+  4 runs) and has a named cause. A gain from one run, or with no mechanism, is not kept.
+- **Not work items:** rows ahead of Windows, gaps inside run-to-run noise, and the absolute
+  hardware limits this project measures (those are the map, not targets).
+
+State after the experiments (2026-11-27 evening, runs 45-48; `measurements.md`, "Ceiling
+experiments"): every probe-level gap is closed, accepted or `tried`.
+| gap | result |
+|---|---|
+| `gpu/chase` past the caches | `permission`: GPU memory clock; needs `pp_dpm_mclk` (owner) |
+| `gpu/mlp` mem / mem4 / reg | `driver` (E6): RADV does not hoist the weights; the hand copy (`reg`) is at parity best against best |
+| `gpu/mlp` lds / lds4 | `dominated`: never the best variant on either system |
+| `cpu/sync/pool-hot` | `tried` (E4): one extra L1 eviction per round trip in the slow mode; cause not found |
+| `link/download` staged, `link/upload/staged`, `cross/map/gpu-with-transfer` | `tried`: at parity or ahead when run alone; the gap is a full-run effect |
+| `link/download/direct-read` | `power`: the custom GPU profile costs 25% on CPU reads of VRAM |
+| `cpu/chase` at the L2 edge | **fixed**: rings under 2 MiB on a huge page (1 MiB 5.6 -> 3.1 ns; Windows 4.7) |
+| `cross/map/gpu-kernel` | `power`: parity on the default profile, behind under the custom one since the reboot |
+| **`cross/map/cpu-all` 64-256 KiB, `cross/trees/gpu-with-transfer` 256 KiB** | **OPEN**: ahead in runs 41-44, 1.2-1.4x behind since the evening reboot, alone too. EPP changed from `balance_performance` to `performance` in between; testing that needs the owner (one 4-run set on `balance_performance`) |
+
+When the table is empty or all `tried` / outside the code, S9 is finished and Linux work stops.
+
+## S10 Cleaner code, trustworthy data, findings for the other projects (proposed 2026-11-30)
+**Owner (2026-11-29):** audience is "me, plus my other projects"; keep a history archive of
+results with statements of when numbers change; cleaner code first; refresh the page after the
+merge to main. **Owner (2026-11-30):** expand the seed so the program is cleaner and the
+findings are better to apply to the other projects. Plan accepted 2026-11-30.
+
+Who uses the library today (checked 2026-11-30): zscour imports the `zstrata` module
+(`sort.floats`, `sort.floatIndex`); **zneuro and zstrata-bench build `src/gpu.zig` and
+`src/cpu/pool.zig` by file path** (zneuro's build.zig says the library module would put
+`lib/simd.zig` in a second module). So `gpu.zig` is already used by other projects, and moving
+those two files breaks them.
+
+Every step has a gate. A step that misses its gate is reported, not stretched. Timing runs
+need a quiet machine: the owner closes everything else first.
+
+### 0. Baseline (before any code change) ✓ (2026-11-30, screen off)
+4 full runs on b0953b5 (runs 49-52) with the conditions written down (EPP, GPU profile and
+power level, memory clock, other load). These give the noise floor per row for step 1's gate,
+and they start era 2, the six-decimal format.
+
+### 1. Cleaner code: behaviour must not change ✓ (2026-11-30)
+**Done:** `src/common.zig` (`calibrated`, `buildRing`, `sizes`) serves the CPU and GPU probes;
+one `Resident` in `cross`. Probe files 155 lines out, 73 in; `common.zig` 104 with its tests.
+Runs 49-52 against 53-56, both with the screen off: no row at a value not seen before
+(`measurements.md`, "Shared timing code"). zneuro, zstrata-bench and zscour pass their tests
+against this checkout (`zig build test --fork=../zstrata`). **Not merged, with reasons:**
+`cross` `timeIt` (the shared growth rule slows `cross/map` 12-74%; cause open, moved to
+step 3); `report.median` and `spread`'s median (they differ for even counts: step 3 A/B); the
+`link` and `cross` size lists (other steps; changing them changes the rows: step 3);
+`link` `medianPhases` (fixed counts, nothing to calibrate). **Still owed:** a screen-on
+baseline when the owner is home; runs 49-56 are screen-off.
+- One timing helper (calibrate the count, then take the median of the repeats) replaces the
+  four copies: `cpu/probes.zig` `measure`, `gpu/probes.zig` `Lab.measure` and `measureChase`,
+  `cross/probes.zig` `timeIt`. Check whether `link/probes.zig` `medianPhases` fits it; if it
+  doesn't, write down why.
+- One `buildRing` (the GPU calls the CPU one), one size list, one generic `Resident` in place
+  of the four in `cross/probes.zig`, one median (`report.median` and `spread.medianOf`).
+- **`measureChase` settle run: not in this step.** This step is a pure refactor so that "nothing
+  moves" is a real test; the settle run joins the step 3 A/Bs.
+- `src/gpu.zig` and `src/cpu/pool.zig` keep their paths until step 4 gives them named modules.
+- **Gate:** test-lib, test and test-tsan pass. zneuro, zstrata-bench and zscour build and pass
+  their tests against the local checkout. 4 runs after (53-56): no row's range moves outside
+  its spread in runs 49-52 (checked with `spread`, not by eye). Report the line count before
+  and after.
+
+### 2. Results archive with eras ✓ (2026-11-30)
+**Done:** `docs/data/eras.tsv`: one row per set of repeat runs (runs, system, commit, date,
+conditions, what changed against the set before). Era 1 = runs 1-48 (four decimals), era 2 =
+runs 49 on (six decimals). All in Zig (`tools/eras.zig`, `runs.zig`, `compare.zig`,
+`spread.zig`): `zig build spread`, `gate` (the before/after check from step 1), `cmp` and
+`ceiling` refuse (exit 2) to pool runs of different sets on one side or to compare across
+eras; `--mix-eras` goes on anyway and prints what changed. Files the log does not list (spot
+experiments) are named and not judged. `zig build archive` (part of `zig build test`) fails
+when a numbered run file has no set in the log. The run files that were only in
+`~/workspace/notes/zstrata-run` are in `docs/data/runs`. **A new set of runs needs its row in
+`eras.tsv` in the same commit.** The ceiling check against Windows now reads
+`zig build ceiling -- --mix-eras run2[3-6]-* -- <era 2 runs>` and prints the era boundary.
+**Owner (2026-11-30): everything primary is in Zig** (tests, tools, organisation). Python only
+as a small second source to confirm or refute an important speed finding, never something the
+build or the tests depend on: it costs more to maintain and cannot reach Zig's level of
+control. `cmp.py`, `ceiling.py`, `gate.py`, `eras.py` are gone; `clkrun.py`, `pstate.py` and
+`proftab.py` (GPU clock helpers from S9) remain and are not maintained further.
+**Not settled by the log:** `measurements.md` gives EPP `performance` for 2026-11-26 and for the
+evening of 2026-11-27, while the open ceiling gap above assumes it was `balance_performance`
+for runs 41-44; neither was recorded with the runs. The step 3 meta rows end this.
+
+### 3. Trustworthy data: one new era (era 3), opened once
+**Done so far (2026-11-30, code only; no era 3 runs kept yet):** `meta` rows (`src/meta.zig`:
+commit, a hash of the program file as the build id, Zig, kernel, governor, energy preference,
+huge pages asked and got, GPU driver, power level and profile; load, screens on and GPU clocks
+at the start and at the end); the tools leave them out of comparisons and print the ones that
+differ. Columns `ms_min`, `ms_max`, `reps` on every timed row (940 of 952), and `ms` with six
+decimals. Answer checks for the six GPU probes (`alu`, `lanes`, `occupancy`, `lds`, `chase`,
+`coop`), each tried against a shader broken on purpose (`measurements.md`, "Answer checks").
+Row names by lane count: `cpu/alu` rows are `lanes-1|4|8|16` and `threads-lanes-8|16` (they
+were named after SSE, AVX2 and AVX-512, which only holds for a native build);
+`docs/data/renames.tsv` lets the tools read the old names as the new ones. The page source
+still uses the old names (step 6). The A/Bs, screen off, one program with `--try` switches
+(`measurements.md`, "The measurement A/Bs of step 3"): even-count median adopted (mean of the
+middle two); `allocBig` in link and cross, the pinned main thread and the shared growth rule in
+`cross` not adopted; the `gpu/chase` settle run made the rows much more repeatable and waits,
+as `--try chase-settle`, for a repeat with the screen on. **Still to do:** that repeat, then the 4 baseline runs with the screen on and the
+era 3 row in `eras.tsv`. `tools/page.zig` must skip `meta` rows before the page is rebuilt.
+- **Meta rows** (`device=meta`) at the top of every run: commit and dirty flag, Zig version,
+  kernel, governor/EPP, GPU power level and profile, memory clock, huge-page status, driver,
+  date. A run then says why its numbers moved: the open `cross/map/cpu-all` gap was an EPP
+  change found after the fact.
+- A build id in the meta rows, and the check tools treat a row's values across builds as its
+  noise: some rows have two values and the build picks one (found in step 1).
+- min/max columns (and the sample count) next to the median; row names by lane count; answer
+  checks for the six unverified GPU probes (mutation-checked like the crossovers).
+- **One A/B each, under the ceiling stop rule:** allocBig for the link/cross buffers, pinning
+  the main thread, the `measureChase` settle run, median of even counts (mean of the two
+  middle values), and why `cross/map` depends on how `timeIt` grows its count (found in step 1). Keep a change only with a named cause and a result above the noise; otherwise
+  write it up as `tried`.
+- Then 4 baseline runs = the start of era 3. With the owner: one 4-run set on
+  `balance_performance` to settle the EPP gap.
+- **Gate:** era 3 is in `eras.tsv`, every A/B has a `measurements.md` entry, and the tools read
+  the new columns.
+
+### 4. Library promises (2026-11-30; CI and zstrata-bench wait for the owner)
+**Done:** two modules, `zstrata` (Pool, simd, sort, mem) and `gpu` (the Vulkan layer; `gpu.vk`
+and the exported `vulkan` module are its bindings). zstrata's own program reaches the library
+through the `zstrata` module too, so no file is in two modules (the cause was `gpu.zig` ->
+`cpu/host.zig` -> `lib/simd.zig` by path). `-Dprogram=false` gives a project both modules
+without the measuring program; `-Dlib-only` the library alone. Five separate modules, as first
+planned, were not needed: `zstrata` already groups four of them. The README says what is
+promised. `zig build consumers` tests zneuro, zstrata-bench and zscour against the checkout.
+CI for `test-lib` on Linux and Windows is written (`docs/ci/test-lib.yml`) but **not active**:
+the sandbox token may not push to `.github/workflows` (no `workflow` scope); the owner moves
+the file there, and it has not run yet, so Windows is unproven. zneuro uses the modules from its pin
+on. **A project that built `src/gpu.zig` by path breaks at this commit** (the file now imports
+`zstrata`); it must switch to the modules when it moves its pin.
+**Waiting:** zstrata-bench is pinned to zstrata 0.1.0 (975c365); its switch is ready on its
+local branch `named-modules` and passes, but moving a benchmark's pin across S9 and S10 changes
+the code it measures, so the owner decides when.
+- Named modules for what is already shared: `pool`, `gpu` (with its `vulkan` import), `sort`,
+  `simd`, `mem`. Each file belongs to exactly one module, so the double-`simd` problem
+  zneuro works around goes away. Then switch zneuro and zstrata-bench to the names, one commit
+  each in their own repos.
+- The README says what is promised (these modules, this machine, Linux + Windows) and what is
+  not (other GPUs, `tools/linux`).
+- CI runs `test-lib` on Linux and Windows (CPU parts; there is no GPU in CI), plus a local
+  `tools/consumers.sh` that builds and tests the three projects against the checkout before a
+  pin bump.
+- **Gate:** all three projects build from named modules; CI is green on both OSes.
+
+### 5. Findings the other projects can use
+- Recheck every playbook rule in era 3. For each one, note the era and runs it rests on, and
+  mark whether it was measured or only `[DERIVED]`. Rules that era 3 no longer supports are
+  changed or removed.
+- Each rule names the library code that carries it where one exists (huge-page buffers
+  `mem`, idle sleep and stack size `Pool`, hybrid wait and batching `gpu`), so "apply rule N"
+  means "use X" and not "copy this idea".
+- The "Where each rule applies" table becomes a tracker: project, rule, status
+  (applied in commit / not applicable / pending), and the A/B result in that project.
+- Findings from the other projects come back here: zneuro 2026-11-29 (rowmath: dot/axpy must
+  be inline, shared copies were slower; on a loaded CPU, short placement trials are
+  unreliable, so pin a backend per task).
+- Still applied one project at a time, when that project is being worked on (as in "Later").
+
+### 6. Parity, merge, page
+Ceiling check, then merge `linux-parity` to main and refresh the page and `docs/data/strata.csv`
+from era 3 runs. **Windows is out of S10 (owner, 2026-11-30: "dont worry about windows for
+now")**: no Windows reruns. The ceiling check keeps comparing against the existing Windows runs
+(23-26) and has to say clearly that they are from era 1.
+
+**Not in S10:** other-GPU portability, portable `tools/linux`, anything in `experiments.md`.
+
+**Decided (owner, 2026-11-30):** era log = `docs/data/eras.tsv`; step 3 comes before the merge;
+no Windows work in S10. CI for Windows (step 4) still runs, since it needs no Windows machine.
+
 ## Later (not started)
-- Run the new rows on Linux (lds4, mem4, wait, batch, spawn-join-1mib, roundtrip splits have
-  Windows numbers only)
 - Apply the playbook to the other projects (zarbor, zmural and others), one at a time, when
   each is being worked on
 - Apply the guide to real code: M9's training kernel (register spill), zarbor (which parts, if

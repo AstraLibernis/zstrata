@@ -18,17 +18,24 @@
 const std = @import("std");
 const host = @import("host.zig");
 const report = @import("../report.zig");
-const Pool = @import("pool.zig").Pool;
+const Pool = @import("zstrata").Pool;
+const mem = @import("zstrata").mem;
+const common = @import("../common.zig");
 
 test {
-    _ = @import("pool.zig");
+    _ = host;
+    _ = common;
 }
 
 const target_ns = 25e6;
 const reps = 5;
 /// CPU numbers in the order threads use them: one per core, then the second thread of each
-/// core. Filled from the OS at start (`initTopology`); this default matches this machine on Linux.
-var order: [64]u32 = .{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 } ++ @as([48]u32, @splat(0));
+/// core. Filled from the OS at start (`initTopology`); the default is CPU numbers in order.
+var order: [64]u32 = identity: {
+    var o: [64]u32 = undefined;
+    for (&o, 0..) |*x, i| x.* = i;
+    break :identity o;
+};
 var cpus: u32 = 16;
 /// How many entries at the front of `order` are one CPU per core; 0 until the topology is read.
 var core_count: u32 = 0;
@@ -42,7 +49,11 @@ pub fn initTopology(io: std.Io) void {
     var seconds: [64]u32 = undefined;
     var nf: u32 = 0;
     var ns: u32 = 0;
-    if (!host.topology(io, &firsts, &nf, &seconds, &ns)) return;
+    if (!host.topology(io, &firsts, &nf, &seconds, &ns)) {
+        // No core map: use every CPU the OS reports, in number order (SMT partners unknown).
+        cpus = @intCast(@min(order.len, std.Thread.getCpuCount() catch cpus));
+        return;
+    }
     @memcpy(order[0..nf], firsts[0..nf]);
     @memcpy(order[nf..][0..ns], seconds[0..ns]);
     cpus = nf + ns;
@@ -85,6 +96,9 @@ fn team(threads: u32, comptime Ctx: type, ctx: *const Ctx, comptime work: fn (*c
     var handles: [64]std.Thread = undefined;
     var spawned: u32 = 0;
     defer for (handles[0..spawned]) |h| h.join();
+    // A failed spawn leaves the earlier workers waiting for `go`; release them so the join
+    // above can finish (they run their work once and exit).
+    errdefer sh.go.store(true, .release);
     while (spawned < threads) : (spawned += 1) {
         handles[spawned] = try std.Thread.spawn(.{}, Worker.run, .{ &sh, ctx, spawned, n });
     }
@@ -99,19 +113,17 @@ fn team(threads: u32, comptime Ctx: type, ctx: *const Ctx, comptime work: fn (*c
     return @floatFromInt(last - t0);
 }
 
-/// Grow n until one run takes ~target_ns, then the median of `reps` runs. `n` keeps the final
-/// value, for the work count.
-fn measure(threads: u32, comptime Ctx: type, ctx: *const Ctx, comptime work: fn (*const Ctx, u32, u64) void, n: *u64, quick: bool) !f64 {
-    if (quick) return team(threads, Ctx, ctx, work, n.*);
-    var t = try team(threads, Ctx, ctx, work, n.*);
-    while (t < target_ns / 8) {
-        n.* *= if (t < target_ns / 64) 8 else 2;
-        t = try team(threads, Ctx, ctx, work, n.*);
-    }
-    n.* = @intFromFloat(@max(1, @as(f64, @floatFromInt(n.*)) * target_ns / t));
-    var xs: [reps]f64 = undefined;
-    for (&xs) |*x| x.* = try team(threads, Ctx, ctx, work, n.*);
-    return report.median(&xs);
+/// `work` on `threads` threads at a count grown to ~target_ns (`common.calibrated`); `n` keeps
+/// the final count, for the work count.
+fn measure(threads: u32, comptime Ctx: type, ctx: *const Ctx, comptime work: fn (*const Ctx, u32, u64) void, n: *u64, quick: bool) !report.Time {
+    const Team = struct {
+        threads: u32,
+        ctx: *const Ctx,
+        pub fn run(self: @This(), count: u64) !f64 {
+            return team(self.threads, Ctx, self.ctx, work, count);
+        }
+    };
+    return common.calibrated(.{ .target_ns = target_ns, .reps = reps }, Team{ .threads = threads, .ctx = ctx }, n, quick);
 }
 
 // ---------------------------------------------------------------- alu
@@ -198,7 +210,8 @@ fn clockGhz(threads: u32, quick: bool) !?f64 {
     if (addChain(1) == null) return null;
     const ctx: ClockCtx = .{};
     var n: u64 = 1024;
-    const ns = try measure(threads, ClockCtx, &ctx, clockWork, &n, quick);
+    const timed = try measure(threads, ClockCtx, &ctx, clockWork, &n, quick);
+    const ns = timed.ns;
     return @as(f64, @floatFromInt(n * clock_adds)) / ns;
 }
 
@@ -215,12 +228,15 @@ pub fn probeClock(out: *std.Io.Writer, quick: bool) !void {
 const widths = [_]usize{ 1, 4, 8, 16 };
 const chains = [_]usize{ 1, 2, 4, 6, 8, 12, 16, 20, 24, 28, 32, 40, 48, 64 };
 
+/// Rows are named by what this code chooses, the lanes of the vector type. Which instructions
+/// those become (SSE, AVX2, AVX-512, or two halves) is the compiler's choice for the build's
+/// CPU target, which the run's `meta,cpu-target` row records.
 fn widthName(v: usize) []const u8 {
     return switch (v) {
-        1 => "scalar",
-        4 => "sse-4",
-        8 => "avx2-8",
-        16 => "avx512-16",
+        1 => "lanes-1",
+        4 => "lanes-4",
+        8 => "lanes-8",
+        16 => "lanes-16",
         else => unreachable,
     };
 }
@@ -231,22 +247,24 @@ pub fn probeAlu(out: *std.Io.Writer, quick: bool) !void {
         if (!quick or (k == 1 or k == 16)) {
             const ctx: AluCtx = .{ .f = aluFn(v, k) };
             var n: u64 = 1024;
-            const ns = try measure(1, AluCtx, &ctx, aluWork, &n, quick);
+            const timed = try measure(1, AluCtx, &ctx, aluWork, &n, quick);
+            const ns = timed.ns;
             const flops = 2.0 * @as(f64, @floatFromInt(v * k)) * @as(f64, @floatFromInt(n));
-            try report.write(out, .{ .device = "cpu", .probe = "alu", .variant = widthName(v), .x = @floatFromInt(k), .value = flops / ns / 1e3, .unit = "TFLOP/s", .ns = ns });
+            try report.write(out, .{ .device = "cpu", .probe = "alu", .variant = widthName(v), .x = @floatFromInt(k), .value = flops / ns / 1e3, .unit = "TFLOP/s", .ns = ns, .time = timed });
         }
     };
     // Threads, at enough chains to fill each core.
     inline for (.{ 8, 16 }) |v| {
         const ctx: AluCtx = .{ .f = aluFn(v, 16) };
         var t: u32 = 1;
-        while (t <= cpus) : (t = if (t < 8) t * 2 else t + 4) {
+        while (t <= cpus) : (t = if (t == cpus) cpus + 1 else @min(cpus, if (t < 8) t * 2 else t + 4)) { // always ends on every thread
             if (quick and t > 2) break;
             var n: u64 = 1024;
-            const ns = try measure(t, AluCtx, &ctx, aluWork, &n, quick);
+            const timed = try measure(t, AluCtx, &ctx, aluWork, &n, quick);
+            const ns = timed.ns;
             const flops = 2.0 * @as(f64, @floatFromInt(v * 16)) * @as(f64, @floatFromInt(n)) * @as(f64, @floatFromInt(t));
-            const name = if (v == 8) "threads-avx2" else "threads-avx512";
-            try report.write(out, .{ .device = "cpu", .probe = "alu", .variant = name, .x = @floatFromInt(t), .value = flops / ns / 1e3, .unit = "TFLOP/s", .ns = ns });
+            const name = if (v == 8) "threads-lanes-8" else "threads-lanes-16";
+            try report.write(out, .{ .device = "cpu", .probe = "alu", .variant = name, .x = @floatFromInt(t), .value = flops / ns / 1e3, .unit = "TFLOP/s", .ns = ns, .time = timed });
         }
     }
 }
@@ -254,21 +272,6 @@ pub fn probeAlu(out: *std.Io.Writer, quick: bool) !void {
 // ---------------------------------------------------------------- chase
 
 const line_u32 = 16; // u32s per 64-byte cache line
-
-/// One random cycle through every 64-byte line of `ring` (Sattolo's shuffle): ring[p] holds the
-/// index of the next line's first u32.
-pub fn buildRing(gpa: std.mem.Allocator, ring: []u32, rand: std.Random, comptime line: usize) !void {
-    const n = ring.len / line;
-    const ord = try gpa.alloc(u32, n);
-    defer gpa.free(ord);
-    for (ord, 0..) |*o, i| o.* = @intCast(i);
-    var i = n;
-    while (i > 1) {
-        i -= 1;
-        std.mem.swap(u32, &ord[i], &ord[rand.uintLessThan(usize, i)]);
-    }
-    for (0..n) |k| ring[ord[k] * line] = ord[(k + 1) % n] * @as(u32, line);
-}
 
 const ChaseCtx = struct { ring: []const u32, start: *u32 };
 
@@ -281,34 +284,24 @@ fn chaseWork(ctx: *const ChaseCtx, _: u32, n: u64) void {
     ctx.start.* = p;
 }
 
-fn sizes(buf: []u64, max: u64) []u64 {
-    var n: usize = 0;
-    var s: u64 = 4 << 10;
-    while (s <= max and n + 1 < buf.len) : (s *= 2) {
-        buf[n] = s;
-        n += 1;
-        if (s + s / 2 <= max) {
-            buf[n] = s + s / 2;
-            n += 1;
-        }
-    }
-    return buf[0..n];
-}
-
 pub fn probeChase(gpa: std.mem.Allocator, out: *std.Io.Writer, quick: bool) !void {
     const max: u64 = if (quick) 1 << 20 else 1 << 30;
     var buf: [64]u64 = undefined;
     var rng = std.Random.DefaultPrng.init(7);
-    for (sizes(&buf, max)) |s| {
-        const ring = try gpa.alloc(u32, s / 4);
-        defer gpa.free(ring);
+    for (common.sizes(&buf, max)) |s| {
+        const block = try mem.allocBig(u32, @max(s, mem.huge_page) / 4, .huge);
+        defer mem.freeBig(u32, block);
+        // Below 2 MiB the ring is cut from a huge page too: on scattered 4 KiB pages a ring near
+        // the L2 size overfills some L2 sets (1 MiB: 5.1-6.0 ns against 3.1, 2026-11-27).
+        const ring = block[0 .. s / 4];
         @memset(ring, 0);
-        try buildRing(gpa, ring, rng.random(), line_u32);
+        try common.buildRing(gpa, ring, rng.random(), line_u32);
         var start: u32 = 0;
         const ctx: ChaseCtx = .{ .ring = ring, .start = &start };
         var n: u64 = 1024;
-        const ns = try measure(1, ChaseCtx, &ctx, chaseWork, &n, quick);
-        try report.write(out, .{ .device = "cpu", .probe = "chase", .variant = "latency", .x = @floatFromInt(s), .value = ns / @as(f64, @floatFromInt(n)), .unit = "ns", .ns = ns });
+        const timed = try measure(1, ChaseCtx, &ctx, chaseWork, &n, quick);
+        const ns = timed.ns;
+        try report.write(out, .{ .device = "cpu", .probe = "chase", .variant = "latency", .x = @floatFromInt(s), .value = ns / @as(f64, @floatFromInt(n)), .unit = "ns", .ns = ns, .time = timed });
     }
 }
 
@@ -338,10 +331,12 @@ fn streamWork(ctx: *const StreamCtx, t: u32, n: u64) void {
     std.mem.doNotOptimizeAway(@reduce(.Add, a0 + a1 + a2 + a3));
 }
 
-pub fn probeStream(gpa: std.mem.Allocator, out: *std.Io.Writer, quick: bool) !void {
+pub fn probeStream(out: *std.Io.Writer, quick: bool) !void {
     const max: u64 = if (quick) 1 << 20 else 1 << 30;
-    const data = try gpa.alloc(f32, max / 4);
-    defer gpa.free(data);
+    // Page-aligned: a block from glibc's malloc starts 16 bytes into a cache line, and every
+    // 64-byte load from it then touches two lines (half the L1 bandwidth).
+    const data = try mem.allocBig(f32, max / 4, .huge);
+    defer mem.freeBig(f32, data);
     for (data, 0..) |*d, i| d.* = @floatFromInt(i & 1023);
     for ([_]u32{ 1, cpus }) |threads| {
         var s: u64 = 4 << 10;
@@ -349,10 +344,11 @@ pub fn probeStream(gpa: std.mem.Allocator, out: *std.Io.Writer, quick: bool) !vo
             if (s / 4 / threads < 64) continue;
             const ctx: StreamCtx = .{ .data = data[0 .. s / 4], .threads = threads };
             var n: u64 = 1;
-            const ns = try measure(threads, StreamCtx, &ctx, streamWork, &n, quick);
+            const timed = try measure(threads, StreamCtx, &ctx, streamWork, &n, quick);
+            const ns = timed.ns;
             const per = s / 4 / threads / 64 * 64;
             const bytes = @as(f64, @floatFromInt(per * 4 * threads)) * @as(f64, @floatFromInt(n));
-            try report.write(out, .{ .device = "cpu", .probe = "stream", .variant = if (threads == 1) "read-1-thread" else "read-all-threads", .x = @floatFromInt(s), .y = @floatFromInt(threads), .value = bytes / ns, .unit = "GB/s", .ns = ns });
+            try report.write(out, .{ .device = "cpu", .probe = "stream", .variant = if (threads == 1) "read-1-thread" else "read-all-threads", .x = @floatFromInt(s), .y = @floatFromInt(threads), .value = bytes / ns, .unit = "GB/s", .ns = ns, .time = timed });
         }
     }
 }
@@ -404,8 +400,9 @@ pub fn probeBranch(gpa: std.mem.Allocator, out: *std.Io.Writer, quick: bool) !vo
     }) |c| {
         const ctx: BranchCtx = .{ .data = c.data, .mode = c.mode };
         var n: u64 = 1;
-        const ns = try measure(1, BranchCtx, &ctx, branchWork, &n, quick);
-        try report.write(out, .{ .device = "cpu", .probe = "branch", .variant = c.name, .x = 0, .value = ns / (@as(f64, @floatFromInt(n)) * n_items), .unit = "ns/item", .ns = ns });
+        const timed = try measure(1, BranchCtx, &ctx, branchWork, &n, quick);
+        const ns = timed.ns;
+        try report.write(out, .{ .device = "cpu", .probe = "branch", .variant = c.name, .x = 0, .value = ns / (@as(f64, @floatFromInt(n)) * n_items), .unit = "ns/item", .ns = ns, .time = timed });
     }
 }
 
@@ -426,7 +423,7 @@ pub fn probeSync(gpa: std.mem.Allocator, out: *std.Io.Writer, quick: bool) !void
             }
             x.* = @as(f64, @floatFromInt(nowNs() - t0)) / @as(f64, @floatFromInt(rounds / 10));
         }
-        try report.write(out, .{ .device = "cpu", .probe = "sync", .variant = "spawn-join", .x = 1, .value = report.median(&xs) / 1e3, .unit = "us", .ns = report.median(&xs) });
+        try report.write(out, .{ .device = "cpu", .probe = "sync", .variant = "spawn-join", .x = 1, .value = report.median(&xs) / 1e3, .unit = "us", .ns = report.median(&xs), .time = .of(&xs) });
     }
     // The same with a 1 MiB stack. Zig's default (16 MiB) is committed up front on Windows,
     // which alone costs ~40 us there; Linux maps stacks lazily either way.
@@ -442,12 +439,12 @@ pub fn probeSync(gpa: std.mem.Allocator, out: *std.Io.Writer, quick: bool) !void
             }
             x.* = @as(f64, @floatFromInt(nowNs() - t0)) / @as(f64, @floatFromInt(rounds / 10));
         }
-        try report.write(out, .{ .device = "cpu", .probe = "sync", .variant = "spawn-join-1mib", .x = 1, .value = report.median(&xs) / 1e3, .unit = "us", .ns = report.median(&xs) });
+        try report.write(out, .{ .device = "cpu", .probe = "sync", .variant = "spawn-join-1mib", .x = 1, .value = report.median(&xs) / 1e3, .unit = "us", .ns = report.median(&xs), .time = .of(&xs) });
     }
     // One parallelFor round trip with empty tasks on the pool (pool.zig): back to back (workers still
     // spinning), and after 5 ms idle (workers parked, so they must be woken).
     var t: u32 = 2;
-    while (t <= cpus) : (t *= 2) {
+    while (t <= cpus) : (t = if (t == cpus) cpus + 1 else @min(cpus, t * 2)) { // always ends on every thread
         const pool = try Pool.init(gpa, t);
         defer pool.deinit();
         const Empty = struct {
@@ -460,7 +457,7 @@ pub fn probeSync(gpa: std.mem.Allocator, out: *std.Io.Writer, quick: bool) !void
             for (0..rounds) |_| pool.parallelFor(t * 4, &dummy, Empty.task, 1);
             x.* = @as(f64, @floatFromInt(nowNs() - t0)) / @as(f64, @floatFromInt(rounds));
         }
-        try report.write(out, .{ .device = "cpu", .probe = "sync", .variant = "pool-hot", .x = @floatFromInt(t), .value = report.median(&hot) / 1e3, .unit = "us", .ns = report.median(&hot) });
+        try report.write(out, .{ .device = "cpu", .probe = "sync", .variant = "pool-hot", .x = @floatFromInt(t), .value = report.median(&hot) / 1e3, .unit = "us", .ns = report.median(&hot), .time = .of(&hot) });
         var idle: [reps * 4]f64 = undefined;
         for (&idle) |*x| {
             host.sleepMs(5);
@@ -468,7 +465,7 @@ pub fn probeSync(gpa: std.mem.Allocator, out: *std.Io.Writer, quick: bool) !void
             pool.parallelFor(t * 4, &dummy, Empty.task, 1);
             x.* = @floatFromInt(nowNs() - t0);
         }
-        try report.write(out, .{ .device = "cpu", .probe = "sync", .variant = "pool-after-idle", .x = @floatFromInt(t), .value = report.median(&idle) / 1e3, .unit = "us", .ns = report.median(&idle) });
+        try report.write(out, .{ .device = "cpu", .probe = "sync", .variant = "pool-after-idle", .x = @floatFromInt(t), .value = report.median(&idle) / 1e3, .unit = "us", .ns = report.median(&idle), .time = .of(&idle) });
     }
 }
 
@@ -476,24 +473,30 @@ pub fn probeSync(gpa: std.mem.Allocator, out: *std.Io.Writer, quick: bool) !void
 
 pub fn probeAlloc(out: *std.Io.Writer, quick: bool) !void {
     const size: usize = if (quick) 16 << 20 else 1 << 30;
-    var first: [reps]f64 = undefined;
-    var again: [reps]f64 = undefined;
-    for (0..reps) |r| {
-        const mem = try std.heap.page_allocator.alloc(u8, size);
-        defer std.heap.page_allocator.free(mem);
-        var t0 = nowNs();
-        @memset(mem, 1);
-        first[r] = @floatFromInt(nowNs() - t0);
-        t0 = nowNs();
-        @memset(mem, 2);
-        again[r] = @floatFromInt(nowNs() - t0);
-        std.mem.doNotOptimizeAway(mem[size / 2]);
-    }
-    const f = report.median(&first);
-    const a = report.median(&again);
     const sz: f64 = @floatFromInt(size);
-    try report.write(out, .{ .device = "cpu", .probe = "alloc", .variant = "first-write", .x = sz, .value = sz / f, .unit = "GB/s", .ns = f });
-    try report.write(out, .{ .device = "cpu", .probe = "alloc", .variant = "write-again", .x = sz, .value = sz / a, .unit = "GB/s", .ns = a });
+    // The way a program should ask for a big block (lib/mem.zig: 2 MiB pages on Linux), then,
+    // on Linux, the same on 4 KiB pages: what a plain allocation gets there.
+    const kinds = [_]mem.Pages{ .huge, .small };
+    const names = [_][2][]const u8{ .{ "first-write", "write-again" }, .{ "first-write-small-pages", "write-again-small-pages" } };
+    for (kinds[0..if (@import("builtin").os.tag == .linux) 2 else 1], names[0..]) |pages, name| {
+        var first: [reps]f64 = undefined;
+        var again: [reps]f64 = undefined;
+        for (0..reps) |r| {
+            const block = try mem.allocBig(u8, size, pages);
+            defer mem.freeBig(u8, block);
+            var t0 = nowNs();
+            @memset(block, 1);
+            first[r] = @floatFromInt(nowNs() - t0);
+            t0 = nowNs();
+            @memset(block, 2);
+            again[r] = @floatFromInt(nowNs() - t0);
+            std.mem.doNotOptimizeAway(block[size / 2]);
+        }
+        const f = report.median(&first);
+        const a = report.median(&again);
+        try report.write(out, .{ .device = "cpu", .probe = "alloc", .variant = name[0], .x = sz, .value = sz / f, .unit = "GB/s", .ns = f, .time = .of(&first) });
+        try report.write(out, .{ .device = "cpu", .probe = "alloc", .variant = name[1], .x = sz, .value = sz / a, .unit = "GB/s", .ns = a, .time = .of(&again) });
+    }
 }
 
 // ---------------------------------------------------------------- disturbance check
@@ -510,8 +513,8 @@ pub const Marks = struct { l1_ns: f64, ram_ns: f64, fma_tflops: f64 };
 pub const disturbed_tolerance = 0.10;
 
 pub const Check = struct {
-    l1: []u32,
-    ram: []u32,
+    l1: []align(mem.page) u32,
+    ram: []align(mem.page) u32,
     l1_at: u32 = 0,
     ram_at: u32 = 0,
     quick: bool,
@@ -521,21 +524,21 @@ pub const Check = struct {
     /// 12-13% across clean runs). Built once and kept for the whole run.
     pub fn init(gpa: std.mem.Allocator, quick: bool) !Check {
         const ram_bytes: usize = if (quick) 1 << 20 else 1 << 30;
-        const l1 = try gpa.alloc(u32, (4 << 10) / 4);
-        errdefer gpa.free(l1);
-        const ram = try gpa.alloc(u32, ram_bytes / 4);
-        errdefer gpa.free(ram);
+        const l1 = try mem.allocBig(u32, (4 << 10) / 4, .huge);
+        errdefer mem.freeBig(u32, l1);
+        const ram = try mem.allocBig(u32, ram_bytes / 4, .huge);
+        errdefer mem.freeBig(u32, ram);
         var rng = std.Random.DefaultPrng.init(11);
         @memset(l1, 0);
-        try buildRing(gpa, l1, rng.random(), line_u32);
+        try common.buildRing(gpa, l1, rng.random(), line_u32);
         @memset(ram, 0);
-        try buildRing(gpa, ram, rng.random(), line_u32);
+        try common.buildRing(gpa, ram, rng.random(), line_u32);
         return .{ .l1 = l1, .ram = ram, .quick = quick };
     }
 
     pub fn deinit(self: *Check, gpa: std.mem.Allocator) void {
-        gpa.free(self.l1);
-        gpa.free(self.ram);
+        mem.freeBig(u32, self.l1);
+        mem.freeBig(u32, self.ram);
         self.marks.deinit(gpa);
         self.* = undefined;
     }
@@ -545,23 +548,26 @@ pub const Check = struct {
         const x: f64 = @floatFromInt(point);
         var n: u64 = 1024;
         var ctx: ChaseCtx = .{ .ring = self.l1, .start = &self.l1_at };
-        var ns = try measure(1, ChaseCtx, &ctx, chaseWork, &n, self.quick);
+        var timed = try measure(1, ChaseCtx, &ctx, chaseWork, &n, self.quick);
+        var ns = timed.ns;
         const l1_ns = ns / @as(f64, @floatFromInt(n));
-        try report.write(out, .{ .device = "cpu", .probe = "check", .variant = "l1-latency", .x = x, .value = l1_ns, .unit = "ns", .ns = ns });
+        try report.write(out, .{ .device = "cpu", .probe = "check", .variant = "l1-latency", .x = x, .value = l1_ns, .unit = "ns", .ns = ns, .time = timed });
 
         n = 1024;
         ctx = .{ .ring = self.ram, .start = &self.ram_at };
-        ns = try measure(1, ChaseCtx, &ctx, chaseWork, &n, self.quick);
+        timed = try measure(1, ChaseCtx, &ctx, chaseWork, &n, self.quick);
+        ns = timed.ns;
         const ram_ns = ns / @as(f64, @floatFromInt(n));
-        try report.write(out, .{ .device = "cpu", .probe = "check", .variant = "ram-latency", .x = x, .value = ram_ns, .unit = "ns", .ns = ns });
+        try report.write(out, .{ .device = "cpu", .probe = "check", .variant = "ram-latency", .x = x, .value = ram_ns, .unit = "ns", .ns = ns, .time = timed });
 
         const threads = @max(1, cores());
         const alu: AluCtx = .{ .f = aluFn(16, 16) };
         n = 1024;
-        ns = try measure(threads, AluCtx, &alu, aluWork, &n, self.quick);
+        timed = try measure(threads, AluCtx, &alu, aluWork, &n, self.quick);
+        ns = timed.ns;
         const flops = 2.0 * 16.0 * 16.0 * @as(f64, @floatFromInt(n)) * @as(f64, @floatFromInt(threads));
         const tflops = flops / ns / 1e3;
-        try report.write(out, .{ .device = "cpu", .probe = "check", .variant = "fma-per-core", .x = x, .value = tflops, .unit = "TFLOP/s", .ns = ns });
+        try report.write(out, .{ .device = "cpu", .probe = "check", .variant = "fma-per-core", .x = x, .value = tflops, .unit = "TFLOP/s", .ns = ns, .time = timed });
 
         // The clock with one core busy, beside the markers: a marker that moved with the clock
         // is the boost, not the code. Not a marker itself (it does not set `disturbed`).
@@ -614,7 +620,7 @@ pub fn run(gpa: std.mem.Allocator, out: *std.Io.Writer, name: []const u8, quick:
     if (std.mem.eql(u8, name, "clock")) try probeClock(out, quick) //
     else if (std.mem.eql(u8, name, "alu")) try probeAlu(out, quick) //
     else if (std.mem.eql(u8, name, "chase")) try probeChase(gpa, out, quick) //
-    else if (std.mem.eql(u8, name, "stream")) try probeStream(gpa, out, quick) //
+    else if (std.mem.eql(u8, name, "stream")) try probeStream(out, quick) //
     else if (std.mem.eql(u8, name, "branch")) try probeBranch(gpa, out, quick) //
     else if (std.mem.eql(u8, name, "sync")) try probeSync(gpa, out, quick) //
     else if (std.mem.eql(u8, name, "alloc")) try probeAlloc(out, quick) //
@@ -625,7 +631,7 @@ pub fn run(gpa: std.mem.Allocator, out: *std.Io.Writer, name: []const u8, quick:
 test "cpu ring visits every line once" {
     var ring: [16 * 50]u32 = @splat(0);
     var rng = std.Random.DefaultPrng.init(1);
-    try buildRing(std.testing.allocator, &ring, rng.random(), line_u32);
+    try common.buildRing(std.testing.allocator, &ring, rng.random(), line_u32);
     var seen: [50]bool = @splat(false);
     var p: u32 = 0;
     for (0..50) |_| {
@@ -721,7 +727,7 @@ test "cpu check: takes markers at each checkpoint and writes the flag rows" {
     const disturbed = try check.finish(&w);
     try std.testing.expectEqual(worstMove(check.marks.items) > disturbed_tolerance, disturbed);
     const text = w.buffered();
-    const flag_row = if (disturbed) "cpu,check,disturbed,0,0,1.0000," else "cpu,check,disturbed,0,0,0.0000,";
+    const flag_row = if (disturbed) "cpu,check,disturbed,0,0,1.000000," else "cpu,check,disturbed,0,0,0.000000,";
     inline for (.{ "cpu,check,l1-latency,0,", "cpu,check,ram-latency,1,", "cpu,check,fma-per-core,1,", "cpu,check,worst-move,0,0," }) |want| {
         try std.testing.expect(std.mem.find(u8, text, want) != null);
     }

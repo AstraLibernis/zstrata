@@ -24,6 +24,7 @@ const builtin = @import("builtin");
 const gpu = @import("../gpu.zig");
 const report = @import("../report.zig");
 const cpu_host = @import("../cpu/host.zig");
+const common = @import("../common.zig");
 const vk = gpu.vk;
 
 const spv = struct {
@@ -111,6 +112,9 @@ pub const Lab = struct {
     /// Each timed run aims at this much GPU time; one submit far above ~1.5 s resets the GPU.
     const target_ns = 40e6;
     const reps = 5;
+    /// The most iterations calibration may ask for. A timer that reads near zero would
+    /// otherwise grow the count until the u32 overflows.
+    pub const max_iters = 4_000_000_000;
 
     pub fn init(ctx: *const gpu.Context, quick: bool) !Lab {
         var cmds = try gpu.Commands.init(ctx);
@@ -137,12 +141,12 @@ pub const Lab = struct {
         return if (self.quick) 64 << 20 else big_bytes;
     }
 
-    /// GPU time of one dispatch, in its own submit.
     /// The most shared memory one workgroup may declare, as the driver reports it.
     pub fn sharedLimit(self: *const Lab) u64 {
         return self.ctx.props.limits.max_compute_shared_memory_size;
     }
 
+    /// GPU time of one dispatch, in its own submit.
     pub fn once(self: *Lab, pipe: *const gpu.ComputePipeline, push: *const anyopaque, groups: u32) !f64 {
         const ctx = self.ctx;
         const cmd = self.cmds.cmd;
@@ -155,22 +159,35 @@ pub const Lab = struct {
         return self.stamps.elapsedNs(ctx, 0, 1);
     }
 
-    /// Grow `push.iters` (from the value it holds) until one run takes ~target_ns, then return
-    /// the median of `reps` runs. `push.iters` keeps the final value, for the work count.
-    pub fn measure(self: *Lab, pipe: *const gpu.ComputePipeline, push: anytype, groups: u32) !f64 {
-        if (self.quick) return self.once(pipe, push, groups);
-        var t = try self.once(pipe, push, groups);
-        while (t < target_ns / 8) {
-            push.iters *= if (t < target_ns / 64) 8 else 2;
-            t = try self.once(pipe, push, groups);
-        }
-        const scaled = @as(f64, @floatFromInt(push.iters)) * target_ns / t;
-        push.iters = @intFromFloat(@max(1, @min(scaled, 4e9)));
-        _ = try self.once(pipe, push, groups); // the clocks settle on the new size
-        var xs: [reps]f64 = undefined;
-        for (&xs) |*x| x.* = try self.once(pipe, push, groups);
-        std.mem.sort(f64, &xs, {}, std.sort.asc(f64));
-        return xs[reps / 2];
+    /// GPU time of `groups` workgroups at a `push.iters` grown from the value it holds to
+    /// ~target_ns (`common.calibrated`), with one settle run at the final count. `push.iters`
+    /// keeps the final value, for the work count.
+    pub fn measure(self: *Lab, pipe: *const gpu.ComputePipeline, push: anytype, groups: u32) !report.Time {
+        const Once = struct {
+            lab: *Lab,
+            pipe: *const gpu.ComputePipeline,
+            push: @TypeOf(push),
+            groups: u32,
+            pub fn run(o: @This(), iters: u64) !f64 {
+                o.push.iters = @intCast(iters);
+                return o.lab.once(o.pipe, o.push, o.groups);
+            }
+        };
+        var n: u64 = push.iters;
+        return common.calibrated(.{ .target_ns = target_ns, .reps = reps, .max = max_iters, .settle = true }, Once{ .lab = self, .pipe = pipe, .push = push, .groups = groups }, &n, self.quick);
+    }
+
+    /// The first `bytes` of the output buffer, copied to a buffer the CPU can read (the
+    /// caller frees it). For answer checks: what the last dispatch wrote.
+    pub fn fetch(self: *Lab, bytes: u64) !gpu.Buffer {
+        var host = try gpu.Buffer.init(self.ctx, bytes, .{ .transfer_dst = true }, .{ .host_visible = true, .host_coherent = true }, .{ .host_cached = true });
+        errdefer host.deinit(self.ctx);
+        try self.cmds.begin(self.ctx);
+        gpu.barrier(self.ctx, self.cmds.cmd, .{ .compute_shader = true }, .{ .shader_storage_write = true }, .{ .copy = true }, .{ .transfer_read = true });
+        self.ctx.vkd.cmdCopyBuffer(self.cmds.cmd, self.out.handle, host.handle, &.{.{ .src_offset = 0, .dst_offset = 0, .size = bytes }});
+        gpu.barrier(self.ctx, self.cmds.cmd, .{ .copy = true }, .{ .transfer_write = true }, .{ .host = true }, .{ .host_read = true });
+        try self.cmds.submitAndWait(self.ctx);
+        return host;
     }
 
     pub fn pipeline(self: *const Lab, code: []align(4) const u8, buffers: []const vk.Buffer, push_size: u32, extra: gpu.ComputePipeline.Extra) !gpu.ComputePipeline {
@@ -192,11 +209,70 @@ fn fmaRun(lab: *Lab, out: *std.Io.Writer, probe: []const u8, variant: []const u8
     const code: []align(4) const u8 = if (half) &spv.fma16 else &spv.fma32;
     var pipe = try lab.pipeline(code, &.{lab.out.handle}, @sizeOf(FmaPush), .{ .subgroup_size = wave, .spec = &.{ k, shared_floats } });
     defer pipe.deinit(lab.ctx);
+    try checkFma(lab, &pipe, half, wave, k, shared_floats, lanes);
     var push: FmaPush = .{ .iters = 16, .lanes = lanes, .a = 0.999, .b = 0.001 };
-    const ns = try lab.measure(&pipe, &push, fma_groups);
+    const timed = try lab.measure(&pipe, &push, fma_groups);
+    const ns = timed.ns;
     const busy_lanes = @as(f64, fma_groups * 256 / wave) * @as(f64, @floatFromInt(lanes));
     const flops = busy_lanes * @as(f64, @floatFromInt(k)) * @as(f64, @floatFromInt(push.iters)) * @as(f64, if (half) 4.0 else 2.0);
-    try report.write(out, .{ .device = "gpu", .probe = probe, .variant = variant, .x = x, .y = y, .value = flops / ns / 1e3, .unit = "TFLOP/s", .ns = ns, .stats = try statsOf(lab.ctx, &pipe) });
+    try report.write(out, .{ .device = "gpu", .probe = probe, .variant = variant, .x = x, .y = y, .value = flops / ns / 1e3, .unit = "TFLOP/s", .ns = ns, .time = timed, .stats = try statsOf(lab.ctx, &pipe) });
+}
+
+/// Rounds of the answer check: both of the shader's loops run (4 a pass, then single).
+const fma_check_iters = 7;
+
+/// Correctness of fma.glsl for one row's constants: what every lane of the first workgroups
+/// wrote, against the same arithmetic here. A lane's output is the sum of another lane of its
+/// workgroup (the one that wrote the shared-memory slot it reads) plus the slot's index.
+/// With fewer lanes working than the subgroup has (the lanes probe), which lanes work is the
+/// driver's choice, so either sum is accepted there.
+fn checkFma(lab: *Lab, pipe: *const gpu.ComputePipeline, half: bool, wave: u32, k: u32, shared_floats: u32, lanes: u32) !void {
+    const groups = 4;
+    var push: FmaPush = .{ .iters = fma_check_iters, .lanes = lanes, .a = 0.999, .b = 0.001 };
+    _ = try lab.once(pipe, &push, groups);
+    var host = try lab.fetch(groups * 256 * 4);
+    defer host.deinit(lab.ctx);
+    for (host.slice(f32)[0 .. groups * 256], 0..) |got, lane| {
+        const slot: u32 = @intCast((lane % 256 * 37 + 1) % shared_floats);
+        const writer: u32 = @intCast(lane / 256 * 256 + slot % 256);
+        const index: f32 = @floatFromInt(slot);
+        const worked = fmaSum(half, writer, k, fma_check_iters) + index;
+        const idle = fmaSum(half, writer, k, 0) + index;
+        // RADV matches this arithmetic bit for bit in both precisions (2026-11-30). The room
+        // left is one rounding step of the type, relative to the sum: enough for a driver that
+        // does not fuse the multiply-add, and far less than one round changes (about 0.1% of
+        // 1 - r per value).
+        const tol = @abs(worked) * @as(f32, if (half) 5e-4 else 1e-6);
+        const ok = @abs(got - worked) <= tol or (lanes < wave and @abs(got - idle) <= tol);
+        if (!ok) {
+            std.log.err("fma {s} wave {d} K={d} shared {d} lanes {d}, lane {d}: GPU {d}, CPU {d} (idle {d})", .{ if (half) "fp16" else "fp32", wave, k, shared_floats, lanes, lane, got, worked, idle });
+            return error.FmaMismatch;
+        }
+    }
+}
+
+/// CPU twin of fma.glsl for one lane (by its global index): the sum of its K values after
+/// `iters` multiply-adds each.
+fn fmaSum(half: bool, lane: u32, k: u32, iters: u32) f32 {
+    const seed = @as(f32, @floatFromInt(lane)) * 1e-6;
+    if (half) {
+        const a: f16 = @floatCast(@as(f32, 0.999));
+        const b: f16 = @floatCast(@as(f32, 0.001));
+        var sum: f16 = 0;
+        for (0..k) |i| {
+            var r: f16 = @floatCast(seed + @as(f32, @floatFromInt(i)) * 1e-3);
+            for (0..iters) |_| r = @mulAdd(f16, r, a, b);
+            sum += r;
+        }
+        return @floatCast(sum + sum); // the two halves of the pair hold the same value
+    }
+    var sum: f32 = 0;
+    for (0..k) |i| {
+        var r: f32 = seed + @as(f32, @floatFromInt(i)) * 1e-3;
+        for (0..iters) |_| r = @mulAdd(f32, r, 0.999, 0.001);
+        sum += r;
+    }
+    return sum;
 }
 
 fn probeAlu(lab: *Lab, out: *std.Io.Writer) !void {
@@ -242,31 +318,45 @@ fn probeLds(lab: *Lab, out: *std.Io.Writer) !void {
     const stats = try statsOf(lab.ctx, &pipe);
     const strides: []const u32 = if (lab.quick) &.{ 1, 32 } else &.{ 1, 2, 3, 4, 5, 7, 8, 9, 16, 17, 24, 31, 32, 33, 48, 63, 64, 65, 128 };
     for (strides) |s| {
+        try checkLds(lab, &pipe, s);
         var push: LdsPush = .{ .iters = 4, .stride = s };
         const groups = 2048;
-        const ns = try lab.measure(&pipe, &push, groups);
+        const timed = try lab.measure(&pipe, &push, groups);
+        const ns = timed.ns;
         const bytes = @as(f64, groups * 256) * @as(f64, @floatFromInt(push.iters)) * 16 * 4;
-        try report.write(out, .{ .device = "gpu", .probe = "lds", .variant = "read-fp32", .x = @floatFromInt(s), .value = bytes / ns, .unit = "GB/s", .ns = ns, .stats = stats });
+        try report.write(out, .{ .device = "gpu", .probe = "lds", .variant = "read-fp32", .x = @floatFromInt(s), .value = bytes / ns, .unit = "GB/s", .ns = ns, .time = timed, .stats = stats });
     }
+}
+
+/// Correctness of lds_bw.comp at one stride: every lane's sum against the same reads done
+/// here. The shared array holds its own indices, so the sums are whole numbers and exact.
+fn checkLds(lab: *Lab, pipe: *const gpu.ComputePipeline, stride: u32) !void {
+    const iters = 5;
+    const groups = 3;
+    var push: LdsPush = .{ .iters = iters, .stride = stride };
+    _ = try lab.once(pipe, &push, groups);
+    var host = try lab.fetch(groups * 256 * 4);
+    defer host.deinit(lab.ctx);
+    for (host.slice(f32)[0 .. groups * 256], 0..) |got, lane| {
+        const want = ldsSum(@intCast(lane % 256), stride, iters);
+        if (got != want) {
+            std.log.err("lds stride {d}, lane {d}: GPU {d}, CPU {d}", .{ stride, lane, got, want });
+            return error.LdsMismatch;
+        }
+    }
+}
+
+/// CPU twin of lds_bw.comp for one lane of a workgroup.
+fn ldsSum(lane: u32, stride: u32, iters: u32) f32 {
+    var acc: f32 = 0;
+    const base = lane *% stride;
+    for (0..iters) |it| for (0..16) |u| {
+        acc += @floatFromInt((base +% @as(u32, @intCast(it * 16 + u))) & 8191);
+    };
+    return acc;
 }
 
 // ---------------------------------------------------------------- caches and VRAM
-
-/// Working-set sizes from 4 KiB to the big buffer, in steps of x sqrt(2).
-fn sizesList(buf: []u64, max: u64) []u64 {
-    var n: usize = 0;
-    var s: u64 = 4 << 10;
-    while (s <= max and n + 1 < buf.len) : (s *= 2) {
-        buf[n] = s;
-        n += 1;
-        const mid = s + s / 2; // 1.5x; masks need a power of two, so stream skips these
-        if (mid <= max) {
-            buf[n] = mid;
-            n += 1;
-        }
-    }
-    return buf[0..n];
-}
 
 /// Workgroups per stream dispatch. Every one must be on the GPU at once (shaders/stream.comp):
 /// on the RX 9070 XT 512 workgroups of 256 lanes fill every wave slot, and 1024 ran in two
@@ -282,14 +372,15 @@ fn probeStream(lab: *Lab, out: *std.Io.Writer) !void {
     const stats = try statsOf(lab.ctx, &pipe);
     var size_buf: [64]u64 = undefined;
     for (stream_groups) |groups| {
-        for (sizesList(&size_buf, lab.bigBytes())) |s| {
+        for (common.sizes(&size_buf, lab.bigBytes())) |s| {
             // Whole 4 KiB blocks only. Below groups * 4 KiB several workgroups share a block,
             // which still measures the nearest cache.
             if (s % 4096 != 0) continue;
             var push: StreamPush = .{ .nblocks = @intCast(s / 4096), .iters = 1 };
-            const ns = try lab.measure(&pipe, &push, groups);
+            const timed = try lab.measure(&pipe, &push, groups);
+            const ns = timed.ns;
             const bytes = @as(f64, @floatFromInt(groups * 256)) * @as(f64, @floatFromInt(push.iters)) * 16;
-            try report.write(out, .{ .device = "gpu", .probe = "stream", .variant = "sweep", .x = @floatFromInt(s), .y = @floatFromInt(groups), .value = bytes / ns, .unit = "GB/s", .ns = ns, .stats = stats });
+            try report.write(out, .{ .device = "gpu", .probe = "stream", .variant = "sweep", .x = @floatFromInt(s), .y = @floatFromInt(groups), .value = bytes / ns, .unit = "GB/s", .ns = ns, .time = timed, .stats = stats });
         }
     }
 }
@@ -325,58 +416,69 @@ fn probeChase(gpa: std.mem.Allocator, lab: *Lab, out: *std.Io.Writer) !void {
     const max: u64 = if (lab.quick) 1 << 20 else 512 << 20;
     var size_buf: [64]u64 = undefined;
     var rng = std.Random.DefaultPrng.init(10);
-    for (sizesList(&size_buf, max)) |s| {
+    for (common.sizes(&size_buf, max)) |s| {
         const ring = try gpa.alloc(u32, s / 4);
         defer gpa.free(ring);
-        buildRing(ring, rng.random());
+        try buildRing(gpa, ring, rng.random());
         try gpu.uploadOnce(lab.ctx, &lab.cmds, lab.big.handle, std.mem.sliceAsBytes(ring));
         for (&pipes, stats, [_][]const u8{ "scalar", "vector" }) |*pipe, st, name| {
+            try checkChase(lab, pipe, ring);
             var push: ChasePush = .{ .iters = 256 };
-            const ns = try measureChase(lab, pipe, &push, rng.random(), @intCast(s / 128));
-            try report.write(out, .{ .device = "gpu", .probe = "chase", .variant = name, .x = @floatFromInt(s), .value = ns / @as(f64, @floatFromInt(push.iters)), .unit = "ns", .ns = ns, .stats = st });
+            const timed = try measureChase(lab, pipe, &push, rng.random(), @intCast(s / 128));
+            const ns = timed.ns;
+            try report.write(out, .{ .device = "gpu", .probe = "chase", .variant = name, .x = @floatFromInt(s), .value = ns / @as(f64, @floatFromInt(push.iters)), .unit = "ns", .ns = ns, .time = timed, .stats = st });
         }
     }
 }
 
-/// Like Lab.measure, but every run starts at a fresh random line of the ring.
-fn measureChase(lab: *Lab, pipe: *const gpu.ComputePipeline, push: *ChasePush, rand: std.Random, lines: u32) !f64 {
+/// Like Lab.measure, but every run starts at a fresh random line of the ring, and there is no
+/// settle run.
+fn measureChase(lab: *Lab, pipe: *const gpu.ComputePipeline, push: *ChasePush, rand: std.Random, lines: u32) !report.Time {
     const Fresh = struct {
-        fn run(l: *Lab, p: *const gpu.ComputePipeline, ps: *ChasePush, r: std.Random, n: u32) !f64 {
-            ps.start = r.uintLessThan(u32, n) * 32;
-            return l.once(p, ps, 1);
+        lab: *Lab,
+        pipe: *const gpu.ComputePipeline,
+        push: *ChasePush,
+        rand: std.Random,
+        lines: u32,
+        pub fn run(f: @This(), iters: u64) !f64 {
+            f.push.iters = @intCast(iters);
+            f.push.start = f.rand.uintLessThan(u32, f.lines) * 32;
+            return f.lab.once(f.pipe, f.push, 1);
         }
     };
-    if (lab.quick) return Fresh.run(lab, pipe, push, rand, lines);
-    var t = try Fresh.run(lab, pipe, push, rand, lines);
-    while (t < Lab.target_ns / 8) {
-        push.iters *= if (t < Lab.target_ns / 64) 8 else 2;
-        t = try Fresh.run(lab, pipe, push, rand, lines);
-    }
-    push.iters = @intFromFloat(@max(1, @min(@as(f64, @floatFromInt(push.iters)) * Lab.target_ns / t, 4e9)));
-    var xs: [Lab.reps]f64 = undefined;
-    for (&xs) |*x| x.* = try Fresh.run(lab, pipe, push, rand, lines);
-    std.mem.sort(f64, &xs, {}, std.sort.asc(f64));
-    return xs[Lab.reps / 2];
+    var n: u64 = push.iters;
+    const fresh: Fresh = .{ .lab = lab, .pipe = pipe, .push = push, .rand = rand, .lines = lines };
+    if (common.tries.@"chase-settle") return common.calibrated(.{ .target_ns = Lab.target_ns, .reps = Lab.reps, .max = Lab.max_iters, .settle = true }, fresh, &n, lab.quick);
+    return common.calibrated(.{ .target_ns = Lab.target_ns, .reps = Lab.reps, .max = Lab.max_iters }, fresh, &n, lab.quick);
 }
 
 const ChasePush = extern struct { iters: u32, mul: u32 = 0, start: u32 = 0 };
 
-/// One random cycle through every 128-byte line of `ring` (Sattolo's shuffle): ring[p] holds
-/// the index of the next line's first u32.
-fn buildRing(ring: []u32, rand: std.Random) void {
-    const line = 32; // u32s per 128-byte cache line
-    const n = ring.len / line;
-    @memset(ring, 0);
-    const order = std.heap.page_allocator.alloc(u32, n) catch @panic("OOM");
-    defer std.heap.page_allocator.free(order);
-    for (order, 0..) |*o, i| o.* = @intCast(i);
-    var i = n;
-    while (i > 1) {
-        i -= 1;
-        const j = rand.uintLessThan(usize, i);
-        std.mem.swap(u32, &order[i], &order[j]);
+/// Correctness of chase.comp on the ring just uploaded: where every lane stands after a walk
+/// that uses both of the shader's loops (32 steps a round, then single steps), against the
+/// same walk here.
+fn checkChase(lab: *Lab, pipe: *const gpu.ComputePipeline, ring: []const u32) !void {
+    const steps = 3 * 32 + 5;
+    const start: u32 = @intCast((ring.len / 32 / 2) * 32); // a line in the middle
+    var push: ChasePush = .{ .iters = steps, .start = start };
+    _ = try lab.once(pipe, &push, 1);
+    var want = start;
+    for (0..steps) |_| want = ring[want];
+    var host = try lab.fetch(64 * 4);
+    defer host.deinit(lab.ctx);
+    for (host.slice(u32)[0..64], 0..) |got, lane| {
+        if (got != want) {
+            std.log.err("chase, ring of {d} bytes, lane {d}: GPU at {d}, CPU at {d}", .{ ring.len * 4, lane, got, want });
+            return error.ChaseMismatch;
+        }
     }
-    for (0..n) |k| ring[order[k] * line] = order[(k + 1) % n] * line;
+}
+
+/// One random cycle through every 128-byte line of `ring`, the rest zero
+/// (`common.buildRing`).
+fn buildRing(gpa: std.mem.Allocator, ring: []u32, rand: std.Random) !void {
+    @memset(ring, 0);
+    try common.buildRing(gpa, ring, rand, 32); // u32s per 128-byte cache line
 }
 
 // ---------------------------------------------------------------- matrix units
@@ -410,11 +512,34 @@ fn probeCoop(gpa: std.mem.Allocator, lab: *Lab, out: *std.Io.Writer) !void {
         }
         var pipe = try lab.pipeline(kd.code, &.{lab.out.handle}, @sizeOf(CoopPush), .{ .subgroup_size = 64 });
         defer pipe.deinit(ctx);
+        try checkCoop(lab, &pipe, kd.c == .sint32_khr);
         var push: CoopPush = .{ .iters = 16 };
         const groups = 2048; // 4 subgroups each
-        const ns = try lab.measure(&pipe, &push, groups);
+        const timed = try lab.measure(&pipe, &push, groups);
+        const ns = timed.ns;
         const ops = @as(f64, groups * 4) * @as(f64, @floatFromInt(push.iters)) * 8 * 2 * 16 * 16 * 16;
-        try report.write(out, .{ .device = "gpu", .probe = "coop", .variant = kd.name, .x = @floatFromInt(idx), .value = ops / ns / 1e3, .unit = kd.unit, .ns = ns, .stats = try statsOf(ctx, &pipe) });
+        try report.write(out, .{ .device = "gpu", .probe = "coop", .variant = kd.name, .x = @floatFromInt(idx), .value = ops / ns / 1e3, .unit = kd.unit, .ns = ns, .time = timed, .stats = try statsOf(ctx, &pipe) });
+    }
+}
+
+/// Correctness of coop.glsl: A and B are all ones, so each product adds 16 to every element,
+/// and the 8 accumulators (started at 0..7) sum to 28 + 8 * 16 * iters in every element of
+/// every subgroup's tile. Whole numbers, exact in fp32 and in int32.
+fn checkCoop(lab: *Lab, pipe: *const gpu.ComputePipeline, int: bool) !void {
+    const iters = 3;
+    const groups = 2;
+    var push: CoopPush = .{ .iters = iters };
+    _ = try lab.once(pipe, &push, groups);
+    const n = groups * 4 * 256; // 4 subgroups a workgroup, one 16 x 16 tile each
+    var host = try lab.fetch(n * 4);
+    defer host.deinit(lab.ctx);
+    const want: i32 = 28 + 8 * 16 * iters;
+    for (0..n) |i| {
+        const got: i32 = if (int) host.slice(i32)[i] else @trunc(host.slice(f32)[i]);
+        if (got != want or (!int and host.slice(f32)[i] != @as(f32, @floatFromInt(want)))) {
+            std.log.err("coop element {d}: GPU {d}, expected {d}", .{ i, got, want });
+            return error.CoopMismatch;
+        }
     }
 }
 
@@ -484,22 +609,18 @@ fn probeMlp(gpa: std.mem.Allocator, lab: *Lab, out: *std.Io.Writer) !void {
             try checkMlp(gpa, lab, weights, w, nets, check.iters);
 
             var push: MlpPush = .{ .iters = 1, .layers = mlp_layers };
-            const ns = try lab.measure(&pipe, &push, mlp_groups);
+            const timed = try lab.measure(&pipe, &push, mlp_groups);
+            const ns = timed.ns;
             const flops = @as(f64, @floatFromInt(nets)) * @as(f64, @floatFromInt(push.iters)) * mlp_layers * 2 * @as(f64, @floatFromInt(w * w));
-            try report.write(out, .{ .device = "gpu", .probe = "mlp", .variant = variant, .x = @floatFromInt(w), .y = @floatFromInt(nps), .value = flops / ns / 1e3, .unit = "TFLOP/s", .ns = ns, .stats = try statsOf(ctx, &pipe) });
+            try report.write(out, .{ .device = "gpu", .probe = "mlp", .variant = variant, .x = @floatFromInt(w), .y = @floatFromInt(nps), .value = flops / ns / 1e3, .unit = "TFLOP/s", .ns = ns, .time = timed, .stats = try statsOf(ctx, &pipe) });
         }
     };
 }
 
 /// Read back the network outputs and compare a spread of networks with the CPU twin.
 fn checkMlp(gpa: std.mem.Allocator, lab: *Lab, weights: []const f32, w: u32, nets: u32, inputs: u32) !void {
-    var host = try gpu.Buffer.init(lab.ctx, @as(u64, nets) * 4, .{ .transfer_dst = true }, .{ .host_visible = true, .host_coherent = true }, .{ .host_cached = true });
+    var host = try lab.fetch(@as(u64, nets) * 4);
     defer host.deinit(lab.ctx);
-    try lab.cmds.begin(lab.ctx);
-    gpu.barrier(lab.ctx, lab.cmds.cmd, .{ .compute_shader = true }, .{ .shader_storage_write = true }, .{ .copy = true }, .{ .transfer_read = true });
-    lab.ctx.vkd.cmdCopyBuffer(lab.cmds.cmd, lab.out.handle, host.handle, &.{.{ .src_offset = 0, .dst_offset = 0, .size = @as(u64, nets) * 4 }});
-    gpu.barrier(lab.ctx, lab.cmds.cmd, .{ .copy = true }, .{ .transfer_write = true }, .{ .host = true }, .{ .host_read = true });
-    try lab.cmds.submitAndWait(lab.ctx);
     const got = host.slice(f32);
     const step = @max(1, nets / 61);
     var net: u32 = 0;
@@ -630,7 +751,7 @@ test "gpu stream reads the blocks in strict sweep order" {
 test "gpu ring visits every line once" {
     var ring: [32 * 50]u32 = undefined;
     var rng = std.Random.DefaultPrng.init(1);
-    buildRing(&ring, rng.random());
+    try buildRing(std.testing.allocator, &ring, rng.random());
     var seen: [50]bool = @splat(false);
     var p: u32 = 0;
     for (0..50) |_| {

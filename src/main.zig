@@ -17,8 +17,11 @@ const gpu = @import("gpu.zig");
 const cpu_probes = @import("cpu/probes.zig");
 const host = @import("cpu/host.zig");
 const gpu_probes = @import("gpu/probes.zig");
+const warm = @import("gpu/warm.zig");
 const link_probes = @import("link/probes.zig");
 const cross_probes = @import("cross/probes.zig");
+const meta = @import("meta.zig");
+const common = @import("common.zig");
 
 pub const Part = enum { cpu, link, gpu, cross, all };
 
@@ -44,15 +47,38 @@ pub fn main(init: std.process.Init) !void {
     var device_info = false;
     var no_check = false;
     var no_throttle = false;
+    var gpu_warm = false;
     var i: usize = 1;
     while (i < argv.len) : (i += 1) {
         const a = argv[i];
-        if (std.mem.eql(u8, a, "--only") and i + 1 < argv.len) {
+        if (std.mem.eql(u8, a, "--only")) {
+            if (i + 1 >= argv.len) {
+                std.log.err("--only needs a list of probe names, e.g. --only alu,chase", .{});
+                std.process.exit(2);
+            }
             i += 1;
             var list: std.ArrayList([]const u8) = .empty;
             var it = std.mem.splitScalar(u8, argv[i], ',');
             while (it.next()) |n| try list.append(arena, n);
             only = list.items;
+        } else if (std.mem.eql(u8, a, "--try")) {
+            if (i + 1 >= argv.len) {
+                std.log.err("--try needs a list of variants under test, e.g. --try chase-settle", .{});
+                std.process.exit(2);
+            }
+            i += 1;
+            var it = std.mem.splitScalar(u8, argv[i], ',');
+            while (it.next()) |name| {
+                inline for (@typeInfo(common.Tries).@"struct".field_names) |field| {
+                    if (std.mem.eql(u8, name, field)) {
+                        @field(common.tries, field) = true;
+                        break;
+                    }
+                } else {
+                    std.log.err("--try {s}: no such variant", .{name});
+                    std.process.exit(2);
+                }
+            }
         } else if (std.mem.eql(u8, a, "--list-stats")) {
             list_stats = true;
         } else if (std.mem.eql(u8, a, "--device-info")) {
@@ -61,12 +87,14 @@ pub fn main(init: std.process.Init) !void {
             no_check = true;
         } else if (std.mem.eql(u8, a, "--no-throttle")) {
             no_throttle = true;
+        } else if (std.mem.eql(u8, a, "--gpu-warm")) {
+            gpu_warm = true;
         } else if (std.meta.stringToEnum(Part, a)) |p| {
             if (p == .all) {
                 try parts.appendSlice(arena, &.{ .cpu, .link, .gpu, .cross });
             } else try parts.append(arena, p);
         } else {
-            std.log.err("unknown argument: {s} (parts: cpu link gpu cross all; --only a,b; --no-check; --no-throttle; --list-stats; --device-info)", .{a});
+            std.log.err("unknown argument: {s} (parts: cpu link gpu cross all; --only a,b; --try a,b; --no-check; --no-throttle; --gpu-warm; --list-stats; --device-info)", .{a});
             std.process.exit(2);
         }
     }
@@ -99,6 +127,8 @@ pub fn main(init: std.process.Init) !void {
     }
 
     try out.writeAll(report.header);
+    const gpu_ctx: ?*const gpu.Context = if (ctx) |*c| c else null;
+    try meta.start(out, io, arena, gpu_ctx, argv[1..]);
     // --no-throttle: opt this process out of Windows power throttling (host.noThrottling). The
     // row says whether it took effect, so a run file records how it was made.
     if (no_throttle) {
@@ -106,17 +136,30 @@ pub fn main(init: std.process.Init) !void {
         if (!ok) report.note("--no-throttle: not available here (Windows only) or the call failed\n", .{});
         try report.write(out, .{ .device = "cpu", .probe = "setting", .variant = "no-throttle", .x = 0, .value = if (ok) 1 else 0, .unit = "flag", .ns = 0 });
     }
+    // --gpu-warm: keep one GPU lane busy for the whole run so the GPU's clock stays up
+    // (gpu/warm.zig). The row says whether it is running.
+    var warmer: ?warm.Warmer = if (gpu_warm) if (ctx) |*c| try warm.Warmer.init(c) else null else null;
+    defer if (warmer) |*w| w.deinit();
+    if (gpu_warm) {
+        if (warmer) |*w| try w.start() else report.note("--gpu-warm: no GPU opened, or the driver has no second compute queue\n", .{});
+        const warm_on = if (warmer) |*w| w.running() else false;
+        if (warmer != null and !warm_on) report.note("--gpu-warm: the keep-warm job failed to start\n", .{});
+        try report.write(out, .{ .device = "gpu", .probe = "setting", .variant = "keep-warm", .x = 0, .value = if (warm_on) 1 else 0, .unit = "flag", .ns = 0 });
+    }
     // Disturbance check on full runs: markers before each part and at the end (`cpu,check`
     // rows). Spot checks with --only skip it; they are not meant to be kept.
     var check: ?cpu_probes.Check = if (only == null and !no_check) try cpu_probes.Check.init(gpa, quick) else null;
     defer if (check) |*c| c.deinit(gpa);
     var point: u32 = 0;
+    // Which --only names some selected part knew; one that none knew is a mistake, not a skip.
+    const only_hit: []bool = if (only) |o| try arena.alloc(bool, o.len) else &.{};
+    @memset(only_hit, false);
     for (parts.items) |part| {
         if (check) |*c| {
             try c.take(gpa, out, point);
             point += 1;
         }
-        for (only orelse names(part)) |name| {
+        for (only orelse names(part), 0..) |name, name_index| {
             const known = switch (part) {
                 .cpu => try cpu_probes.run(gpa, out, name, quick),
                 .gpu => try gpu_probes.run(gpa, &lab.?, out, name),
@@ -124,6 +167,7 @@ pub fn main(init: std.process.Init) !void {
                 .cross => try cross_probes.run(gpa, &lab.?, out, name, quick),
                 else => true,
             };
+            if (known and only != null) only_hit[name_index] = true;
             if (!known) report.note("{t}: no probe named {s}, skipped\n", .{ part, name });
         }
     }
@@ -131,6 +175,19 @@ pub fn main(init: std.process.Init) !void {
         try c.take(gpa, out, point);
         _ = try c.finish(out);
     }
+    try meta.end(out, io, arena, gpu_ctx);
+
+    if (warmer) |*w| {
+        if (!w.running()) report.note("--gpu-warm: the keep-warm job stopped during the run; later rows were measured without it\n", .{});
+    }
+    try out.flush();
+    var unknown_only = false;
+    for (only_hit, 0..) |hit, n| {
+        if (hit) continue;
+        std.log.err("--only {s}: no selected part has a probe with that name", .{only.?[n]});
+        unknown_only = true;
+    }
+    if (unknown_only) std.process.exit(2);
 
     const seen = gpu.validation_messages.load(.monotonic);
     if (seen != 0) {
@@ -144,4 +201,6 @@ test {
     _ = gpu_probes;
     _ = link_probes;
     _ = cross_probes;
+    _ = warm;
+    _ = meta;
 }

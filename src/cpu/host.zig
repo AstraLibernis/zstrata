@@ -11,7 +11,7 @@ const report = @import("../report.zig");
 
 const is_windows = builtin.os.tag == .windows;
 
-const simd = @import("../lib/simd.zig");
+const simd = @import("zstrata").simd;
 
 /// See lib/simd.zig: fused multiply-add only where the build's CPU has the instruction.
 pub const fused_is_an_instruction = simd.fused_is_an_instruction;
@@ -127,13 +127,26 @@ pub fn topology(io: std.Io, firsts: *[64]u32, nf: *u32, seconds: *[64]u32, ns: *
         var path_buf: [96]u8 = undefined;
         const path = std.mem.print(&path_buf, "/sys/devices/system/cpu/cpu{d}/topology/thread_siblings_list", .{cpu}) catch break;
         var buf: [32]u8 = undefined;
-        const text = std.Io.Dir.cwd().readFile(io, path, &buf) catch break;
+        // An offline CPU has no topology folder; the ones after it still count.
+        const text = std.Io.Dir.cwd().readFile(io, path, &buf) catch continue;
         if (seen[cpu]) continue;
-        var it = std.mem.tokenizeAny(u8, text, ",-\n");
-        var first = true;
-        while (it.next()) |tok| {
-            const c = std.fmt.parseInt(u32, tok, 10) catch continue;
-            if (c >= 64) continue;
+        addSiblings(text, &seen, firsts, nf, seconds, ns);
+    }
+    return nf.* != 0;
+}
+
+/// One core from its `thread_siblings_list` ("0,8", "0-1" or "0-3,8-11"): the first CPU goes to
+/// `firsts`, the others to `seconds`. CPUs numbered 64 and up, or already seen, are left out.
+fn addSiblings(text: []const u8, seen: *[64]bool, firsts: *[64]u32, nf: *u32, seconds: *[64]u32, ns: *u32) void {
+    var it = std.mem.tokenizeAny(u8, text, ", \n");
+    var first = true;
+    while (it.next()) |tok| {
+        const dash = std.mem.indexOfScalar(u8, tok, '-');
+        const lo = std.fmt.parseInt(u32, tok[0 .. dash orelse tok.len], 10) catch continue;
+        const hi = if (dash) |d| std.fmt.parseInt(u32, tok[d + 1 ..], 10) catch continue else lo;
+        var c = lo;
+        while (c <= hi and c < 64) : (c += 1) {
+            if (seen[c]) continue;
             seen[c] = true;
             if (first) {
                 firsts[nf.*] = c;
@@ -145,7 +158,20 @@ pub fn topology(io: std.Io, firsts: *[64]u32, nf: *u32, seconds: *[64]u32, ns: *
             first = false;
         }
     }
-    return nf.* != 0;
+}
+
+test "cpu host: a core's sibling list may be a list, a range, or both" {
+    var seen: [64]bool = @splat(false);
+    var firsts: [64]u32 = undefined;
+    var seconds: [64]u32 = undefined;
+    var nf: u32 = 0;
+    var ns: u32 = 0;
+    addSiblings("0,8\n", &seen, &firsts, &nf, &seconds, &ns);
+    addSiblings("1-2\n", &seen, &firsts, &nf, &seconds, &ns);
+    addSiblings("4-7,12-13\n", &seen, &firsts, &nf, &seconds, &ns);
+    addSiblings("62-65\n", &seen, &firsts, &nf, &seconds, &ns);
+    try std.testing.expectEqualSlices(u32, &.{ 0, 1, 4, 62 }, firsts[0..nf]);
+    try std.testing.expectEqualSlices(u32, &.{ 8, 2, 5, 6, 7, 12, 13, 63 }, seconds[0..ns]);
 }
 
 /// One `RelationProcessorCore` record per core from GetLogicalProcessorInformationEx; its

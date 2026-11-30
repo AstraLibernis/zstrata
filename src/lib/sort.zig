@@ -34,7 +34,7 @@ pub fn radix(
     var counts: [passes][buckets]usize = @splat(@splat(0));
     for (items) |item| {
         const key = item >> shift;
-        inline for (0..passes) |p| counts[p][@intCast((key >> (p * digit_bits)) & (buckets - 1))] += 1;
+        inline for (0..passes) |p| counts[p][@intCast((key >> (p * digit_bits)) & digitMask(digit_bits, key_bits, p))] += 1;
     }
 
     var src = items;
@@ -48,7 +48,7 @@ pub fn radix(
             at += n;
         }
         for (src) |item| {
-            const digit: usize = @intCast(((item >> shift) >> (p * digit_bits)) & (buckets - 1));
+            const digit: usize = @intCast(((item >> shift) >> (p * digit_bits)) & digitMask(digit_bits, key_bits, p));
             dst[counts[p][digit]] = item;
             counts[p][digit] += 1;
         }
@@ -56,6 +56,13 @@ pub fn radix(
     }
     // After an odd number of passes the sorted data sits in `scratch`.
     if (passes % 2 == 1) @memcpy(items, scratch);
+}
+
+/// The mask for digit `p`: `digit_bits` bits, except that the top digit holds only the key bits
+/// that are left. A full digit there would read past the key into the payload above it whenever
+/// `key_bits` is not a multiple of `digit_bits`.
+fn digitMask(comptime digit_bits: comptime_int, comptime key_bits: comptime_int, comptime p: comptime_int) comptime_int {
+    return (1 << @min(digit_bits, key_bits - p * digit_bits)) - 1;
 }
 
 fn Bits(comptime F: type) type {
@@ -206,6 +213,27 @@ test "sort: radix on u32 keys, even and odd pass counts, edge sizes" {
     for (edge_sizes) |n| {
         try expectRadix(8, n, n + 1); // 4 passes: ends in `items`
         try expectRadix(11, n, n + 2); // 3 passes: copied back from scratch
+    }
+}
+
+test "sort: radix leaves a payload above the key alone when the top digit is partial" {
+    const gpa = testing.allocator;
+    const n = 4000;
+    const a = try gpa.alloc(u64, n);
+    defer gpa.free(a);
+    const scratch = try gpa.alloc(u64, n);
+    defer gpa.free(scratch);
+    var prng = std.Random.DefaultPrng.init(11);
+    // Key in the low half (few distinct, using its top and bottom bits), arrival order in the
+    // high half. 11-bit digits over 32 key bits: the third digit has 10 key bits, and bit 32 is
+    // the payload's lowest bit.
+    for (a, 0..) |*x, i| x.* = (@as(u64, i) << 32) | (prng.random().int(u32) & 0xF000_00FF);
+    radix(u64, 11, 0, 32, a, scratch);
+    for (a[0 .. n - 1], a[1..]) |p, q| {
+        const pk: u32 = @truncate(p);
+        const qk: u32 = @truncate(q);
+        try testing.expect(pk <= qk);
+        if (pk == qk) try testing.expect(p >> 32 < q >> 32);
     }
 }
 

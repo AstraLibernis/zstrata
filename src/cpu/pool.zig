@@ -44,6 +44,9 @@ pub const spin_budget: u32 = 8192;
 /// Windows, which costs time at spawn and commit charge for every helper.
 const worker_stack = 1 << 20;
 
+/// Whether `Pool` checks that it has one submitter at a time (Debug and ReleaseSafe).
+const track_use = std.debug.runtime_safety;
+
 /// Half-open range plus worker id.
 pub const TaskFn = *const fn (ctx: *anyopaque, worker: usize, begin: usize, end: usize) void;
 
@@ -57,6 +60,9 @@ pub const Pool = struct {
     ctx: *anyopaque = undefined,
     total: usize = 0,
     chunk: usize = 1,
+    /// Set while a `parallelFor` is running, in builds with safety checks only: catches a
+    /// second submitter or a task that submits to its own pool.
+    in_use: if (track_use) std.atomic.Value(bool) else void = if (track_use) .init(false) else {},
 
     // Written by every worker: separate cache lines.
     cursor: std.atomic.Value(usize) align(cache_line) = .init(0),
@@ -124,6 +130,11 @@ pub const Pool = struct {
 
     /// Run `task` over `[0, total)`. At or under `min_chunk` it runs inline (the barrier would
     /// cost more). The pieces are the ones `chunkFor` describes.
+    ///
+    /// One submitter at a time: the job lives in the pool itself, so two threads must not call
+    /// this on the same pool at once, and a task must not call it on the pool it runs on.
+    /// Builds with safety checks assert this. A task cannot fail: it returns nothing, and a
+    /// panic in one ends the process.
     pub fn parallelFor(p: *Pool, total: usize, ctx: *anyopaque, task: TaskFn, min_chunk: usize) void {
         if (total == 0) return;
         const workers = p.workerCount();
@@ -131,6 +142,8 @@ pub const Pool = struct {
             task(ctx, 0, 0, total);
             return;
         }
+        if (track_use and p.in_use.swap(true, .acquire)) @panic("Pool.parallelFor: already running on this pool (one submitter at a time, no nesting)");
+        defer if (track_use) p.in_use.store(false, .release);
         const chunk = p.chunkFor(total, min_chunk);
 
         p.task = task;
@@ -140,9 +153,12 @@ pub const Pool = struct {
         p.cursor.store(0, .monotonic);
         p.done.store(0, .monotonic);
 
-        // Release: visible to any worker acquiring the new epoch.
-        _ = p.epoch.fetchAdd(1, .release);
-        if (can_park and p.parked.load(.acquire) != 0) unparkAll(&p.epoch);
+        // Publishes the job fields above to any worker that reads the new epoch. Sequentially
+        // consistent, with the worker's `parked` add and `epoch` load: each side writes one
+        // value and then reads the other, and weaker orders would let both read the old one (the
+        // worker sleeps, nobody wakes it).
+        _ = p.epoch.fetchAdd(1, .seq_cst);
+        if (can_park and p.parked.load(.seq_cst) != 0) unparkAll(&p.epoch);
 
         drain(p, 0);
 
@@ -185,8 +201,8 @@ fn workerMain(p: *Pool, id: usize) void {
             }
             // Past the spin budget: sleep. Announce before re-reading the epoch: a later bump
             // sees `parked` and wakes us; an earlier one fails the compare in `park`.
-            _ = p.parked.fetchAdd(1, .acq_rel);
-            if (p.epoch.load(.acquire) == e and !p.quit.load(.acquire)) park(&p.epoch, e);
+            _ = p.parked.fetchAdd(1, .seq_cst);
+            if (p.epoch.load(.seq_cst) == e and !p.quit.load(.acquire)) park(&p.epoch, e);
             _ = p.parked.fetchSub(1, .acq_rel);
             spins = 0;
         }

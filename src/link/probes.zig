@@ -7,7 +7,8 @@
 //!              copies it over), direct (the CPU writes straight into VRAM through the
 //!              resizable BAR), and the GPU's copy alone (timestamps)
 //!   download   VRAM -> CPU memory by size: the GPU copies into a cached CPU-side buffer, then
-//!              the CPU copies it out; and the CPU reading VRAM directly (uncached)
+//!              the CPU copies it out (and each of the two alone); and the CPU reading VRAM
+//!              directly (uncached)
 //!   roundtrip  fixed cost of one trip: an empty submit, and a tiny dispatch whose 4-byte
 //!              result is read back; then split: recording vs resubmitting, and sleeping in
 //!              vkWaitForFences vs polling the fence vs polling briefly, then sleeping (hybrid)
@@ -69,7 +70,7 @@ pub fn probeUpload(gpa: std.mem.Allocator, lab: *Lab, out: *std.Io.Writer, quick
         const sz: f64 = @floatFromInt(s);
         inline for (.{ .{ "staged", &staged }, .{ "direct-write", &straight }, .{ "gpu-copy-only", &dma } }) |c| {
             const ns = report.median(c[1]);
-            try report.write(out, .{ .device = "link", .probe = "upload", .variant = c[0], .x = sz, .value = sz / ns, .unit = "GB/s", .ns = ns });
+            try report.write(out, .{ .device = "link", .probe = "upload", .variant = c[0], .x = sz, .value = sz / ns, .unit = "GB/s", .ns = ns, .time = .of(c[1]) });
         }
     }
 }
@@ -88,16 +89,27 @@ pub fn probeDownload(gpa: std.mem.Allocator, lab: *Lab, out: *std.Io.Writer, qui
     for (sizes(quick)) |s| {
         var staged: [reps]f64 = undefined;
         var straight: [reps]f64 = undefined;
+        // The parts of a staged download: the GPU's copy alone (timestamps) and the CPU's copy
+        // out of the readback buffer alone. The rest of `staged` is submit and wait.
+        var dma: [reps]f64 = undefined;
+        var copy_out: [reps]f64 = undefined;
         // Reading VRAM directly is uncached and very slow; stop at 16 MiB.
         const do_direct = s <= 16 << 20;
         for (0..reps) |r| {
             var t0 = clock.nowNs();
             try lab.cmds.begin(ctx);
+            lab.stamps.reset(ctx, lab.cmds.cmd);
+            lab.stamps.write(ctx, lab.cmds.cmd, 0);
             ctx.vkd.cmdCopyBuffer(lab.cmds.cmd, lab.big.handle, readback.handle, &.{.{ .src_offset = 0, .dst_offset = 0, .size = s }});
+            lab.stamps.write(ctx, lab.cmds.cmd, 1);
             gpu.barrier(ctx, lab.cmds.cmd, .{ .copy = true }, .{ .transfer_write = true }, .{ .host = true }, .{ .host_read = true });
             try lab.cmds.submitAndWait(ctx);
+            const t1 = clock.nowNs();
             @memcpy(dst[0..s], readback.mapped.?[0..s]);
-            staged[r] = @floatFromInt(clock.nowNs() - t0);
+            const t2 = clock.nowNs();
+            staged[r] = @floatFromInt(t2 - t0);
+            copy_out[r] = @floatFromInt(t2 - t1);
+            dma[r] = try lab.stamps.elapsedNs(ctx, 0, 1);
             if (do_direct) {
                 t0 = clock.nowNs();
                 @memcpy(dst[0..s], direct.mapped.?[0..s]);
@@ -107,10 +119,14 @@ pub fn probeDownload(gpa: std.mem.Allocator, lab: *Lab, out: *std.Io.Writer, qui
         std.mem.doNotOptimizeAway(dst[s - 1]);
         const sz: f64 = @floatFromInt(s);
         var ns = report.median(&staged);
-        try report.write(out, .{ .device = "link", .probe = "download", .variant = "staged", .x = sz, .value = sz / ns, .unit = "GB/s", .ns = ns });
+        try report.write(out, .{ .device = "link", .probe = "download", .variant = "staged", .x = sz, .value = sz / ns, .unit = "GB/s", .ns = ns, .time = .of(&staged) });
+        inline for (.{ .{ "gpu-copy-only", &dma }, .{ "copy-out-only", &copy_out } }) |c| {
+            const part = report.median(c[1]);
+            try report.write(out, .{ .device = "link", .probe = "download", .variant = c[0], .x = sz, .value = sz / part, .unit = "GB/s", .ns = part, .time = .of(c[1]) });
+        }
         if (do_direct) {
             ns = report.median(&straight);
-            try report.write(out, .{ .device = "link", .probe = "download", .variant = "direct-read", .x = sz, .value = sz / ns, .unit = "GB/s", .ns = ns });
+            try report.write(out, .{ .device = "link", .probe = "download", .variant = "direct-read", .x = sz, .value = sz / ns, .unit = "GB/s", .ns = ns, .time = .of(&straight) });
         }
     }
 }
@@ -145,9 +161,9 @@ pub fn probeRoundtrip(gpa: std.mem.Allocator, lab: *Lab, out: *std.Io.Writer, qu
         tiny[r] = @floatFromInt(clock.nowNs() - t0);
     }
     var ns = report.median(empty);
-    try report.write(out, .{ .device = "link", .probe = "roundtrip", .variant = "empty-submit", .x = 0, .value = ns / 1e3, .unit = "us", .ns = ns });
+    try report.write(out, .{ .device = "link", .probe = "roundtrip", .variant = "empty-submit", .x = 0, .value = ns / 1e3, .unit = "us", .ns = ns, .time = .of(empty) });
     ns = report.median(tiny);
-    try report.write(out, .{ .device = "link", .probe = "roundtrip", .variant = "tiny-dispatch-readback", .x = 4, .value = ns / 1e3, .unit = "us", .ns = ns });
+    try report.write(out, .{ .device = "link", .probe = "roundtrip", .variant = "tiny-dispatch-readback", .x = 4, .value = ns / 1e3, .unit = "us", .ns = ns, .time = .of(tiny) });
 
     // Where an empty trip's time goes: recording (resubmit a buffer recorded once) and the
     // wake-up after the fence (poll it instead of sleeping in vkWaitForFences).
@@ -173,7 +189,7 @@ pub fn probeRoundtrip(gpa: std.mem.Allocator, lab: *Lab, out: *std.Io.Writer, qu
             empty[r] = @floatFromInt(clock.nowNs() - t0);
         }
         ns = report.median(empty);
-        try report.write(out, .{ .device = "link", .probe = "roundtrip", .variant = sp.name, .x = 0, .value = ns / 1e3, .unit = "us", .ns = ns });
+        try report.write(out, .{ .device = "link", .probe = "roundtrip", .variant = sp.name, .x = 0, .value = ns / 1e3, .unit = "us", .ns = ns, .time = .of(empty) });
     }
 }
 
@@ -211,7 +227,7 @@ pub fn probeWait(gpa: std.mem.Allocator, lab: *Lab, out: *std.Io.Writer, quick: 
         const name = @tagName(mode);
         var buf: [32]u8 = undefined;
         var ns = report.median(wall);
-        try report.write(out, .{ .device = "link", .probe = "wait", .variant = try std.mem.print(&buf, "long-{s}-wall", .{name}), .x = 0, .value = ns / 1e3, .unit = "us", .ns = ns });
+        try report.write(out, .{ .device = "link", .probe = "wait", .variant = try std.mem.print(&buf, "long-{s}-wall", .{name}), .x = 0, .value = ns / 1e3, .unit = "us", .ns = ns, .time = .of(wall) });
         ns = cpu_sum / @as(f64, @floatFromInt(rounds));
         try report.write(out, .{ .device = "link", .probe = "wait", .variant = try std.mem.print(&buf, "long-{s}-cpu", .{name}), .x = 0, .value = ns / 1e3, .unit = "us", .ns = ns });
     }
@@ -251,9 +267,9 @@ pub fn probeBatch(gpa: std.mem.Allocator, lab: *Lab, out: *std.Io.Writer, quick:
         }
         const kx: f64 = @floatFromInt(k);
         var ns = report.median(one);
-        try report.write(out, .{ .device = "link", .probe = "batch", .variant = "one-submit", .x = kx, .value = ns / 1e3, .unit = "us", .ns = ns });
+        try report.write(out, .{ .device = "link", .probe = "batch", .variant = "one-submit", .x = kx, .value = ns / 1e3, .unit = "us", .ns = ns, .time = .of(one) });
         ns = report.median(each);
-        try report.write(out, .{ .device = "link", .probe = "batch", .variant = "submit-each", .x = kx, .value = ns / 1e3, .unit = "us", .ns = ns });
+        try report.write(out, .{ .device = "link", .probe = "batch", .variant = "submit-each", .x = kx, .value = ns / 1e3, .unit = "us", .ns = ns, .time = .of(each) });
     }
 }
 
@@ -300,21 +316,14 @@ fn trip(lab: *Lab, pipe: *const gpu.ComputePipeline, push: *const gpu_probes.Fma
     return .{ .record = rec, .submit = sub, .launch = g0 - rec, .run = g1 - g0, .wake = total - g1, .total = total, .deviation = @floatFromInt(cal.deviation_ns) };
 }
 
-/// Median of each phase over `ps` (medians of the parts need not sum to the median total).
-fn medianPhases(ps: []Phases, scratch: []f64) Phases {
-    var m: Phases = undefined;
-    inline for (Phases.names) |f| {
-        for (ps, scratch) |p, *s| s.* = @field(p, f);
-        @field(m, f) = report.median(scratch);
-    }
-    return m;
-}
-
-fn writePhases(out: *std.Io.Writer, probe: []const u8, prefix: []const u8, x: f64, m: Phases) !void {
+/// One row per phase: its median over `ps`, with the fastest and slowest (medians of the parts
+/// need not sum to the median total).
+fn writePhases(out: *std.Io.Writer, probe: []const u8, prefix: []const u8, x: f64, ps: []const Phases, scratch: []f64) !void {
     var buf: [48]u8 = undefined;
     inline for (Phases.names) |f| {
-        const ns = @field(m, f);
-        try report.write(out, .{ .device = "link", .probe = probe, .variant = try std.mem.print(&buf, "{s}-{s}", .{ prefix, f }), .x = x, .value = ns / 1e3, .unit = "us", .ns = ns });
+        for (ps, scratch) |p, *s| s.* = @field(p, f);
+        const t: report.Time = .of(scratch);
+        try report.write(out, .{ .device = "link", .probe = probe, .variant = try std.mem.print(&buf, "{s}-{s}", .{ prefix, f }), .x = x, .value = t.ns / 1e3, .unit = "us", .ns = t.ns, .time = t });
     }
 }
 
@@ -338,7 +347,7 @@ pub fn probePhases(gpa: std.mem.Allocator, lab: *Lab, out: *std.Io.Writer, quick
     defer gpa.free(scratch);
     inline for (.{ .block, .spin }) |mode| {
         for (ps) |*p| p.* = try trip(lab, &pipe, &push, mode);
-        try writePhases(out, "phases", @tagName(mode), 0, medianPhases(ps, scratch));
+        try writePhases(out, "phases", @tagName(mode), 0, ps, scratch);
     }
 }
 
@@ -367,8 +376,8 @@ pub fn probeIdle(gpa: std.mem.Allocator, lab: *Lab, out: *std.Io.Writer, quick: 
             warm[r] = try trip(lab, &pipe, &push, .block);
         }
         const x: f64 = @floatFromInt(g.ms);
-        try writePhases(out, "idle", "cold", x, medianPhases(cold[0..g.rounds], scratch[0..g.rounds]));
-        try writePhases(out, "idle", "warm", x, medianPhases(warm[0..g.rounds], scratch[0..g.rounds]));
+        try writePhases(out, "idle", "cold", x, cold[0..g.rounds], scratch[0..g.rounds]);
+        try writePhases(out, "idle", "warm", x, warm[0..g.rounds], scratch[0..g.rounds]);
     }
 }
 

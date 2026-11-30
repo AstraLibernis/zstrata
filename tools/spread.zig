@@ -6,9 +6,13 @@
 //! max and spread = (max - min) / median. A summary goes to stderr: rows per spread band, per
 //! device and probe, and the most variable rows.
 //!
-//!     zig build spread -- docs/data/runs/run*.csv > docs/data/strata-spread.csv
+//!     zig build spread -- docs/data/runs/run4[5-8]-*.csv > spread.csv
+//!
+//! The runs must be repeats of each other (one set of `docs/data/eras.tsv`); `--mix-eras`
+//! pools runs of different sets anyway and prints what changed between them.
 
 const std = @import("std");
+const shared = @import("runs.zig");
 
 const Entry = struct {
     unit: []const u8,
@@ -31,14 +35,15 @@ const Stat = struct {
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const io = init.io;
-    const argv = try init.minimal.args.toSlice(arena);
-    if (argv.len < 3) {
-        std.log.err("usage: spread run1.csv run2.csv [...]", .{});
-        std.process.exit(2);
-    }
+    const args = try shared.Args.parse(arena, try init.minimal.args.toSlice(arena));
+    if (args.sides.len != 1 or args.sides[0].len < 3) shared.fail("usage: spread [--mix-eras] run1.csv run2.csv [...]", .{});
+    const argv = args.sides[0];
+    // The runs must be repeats of each other: one set of docs/data/eras.tsv.
+    try shared.checkEras(arena, io, .{ .mix = args.mix, .sides = &.{argv[1..]} });
 
     // Everything lives in the arena, freed when main returns.
     var rows: std.array_hash_map.String(Entry) = .empty;
+    var conditions: shared.Conditions = .{};
     const runs = try arena.alloc(Run, argv.len - 1);
     for (argv[1..], runs) |path, *run| {
         run.* = .{ .path = path };
@@ -50,6 +55,11 @@ pub fn main(init: std.process.Init) !void {
             var f: [7][]const u8 = undefined;
             var it = std.mem.splitScalar(u8, line, ',');
             for (&f) |*field| field.* = it.next() orelse return error.ShortRow;
+            if (std.mem.eql(u8, f[0], "meta")) {
+                // How the run was made, not a measurement: kept apart, and compared below.
+                try conditions.add(arena, f[1], f[2], f[5], f[6]);
+                continue;
+            }
             const key = try std.fmt.allocPrint(arena, "{s},{s},{s},{s},{s}", .{ f[0], f[1], f[2], f[3], f[4] });
             const gop = try rows.getOrPut(arena, key);
             if (!gop.found_existing) gop.value_ptr.* = .{ .unit = f[6] };
@@ -73,6 +83,8 @@ pub fn main(init: std.process.Init) !void {
     try out.writeAll("device,probe,variant,x,y,unit,runs,median,min,max,spread\n");
     for (stats.items) |s| try out.print("{s},{s},{d},{d:.4},{d:.4},{d:.4},{d:.4}\n", .{ s.key, s.unit, s.runs, s.median, s.min, s.max, s.spread() });
     try out.flush();
+
+    _ = shared.Conditions.printDifferences(&.{"runs"}, &.{&conditions});
 
     // Summary: rows per spread band for each device/probe.
     const bands = [_]f64{ 0.02, 0.05, 0.10, 0.25 };
@@ -216,4 +228,8 @@ test "spread: Run collects check rows by name" {
     try std.testing.expectEqual(@as(usize, 1), r.marks[2].items.len);
     try std.testing.expectEqual(@as(?bool, true), r.flagged);
     try std.testing.expectEqual(@as(?f64, 2.0), r.worst);
+}
+
+test {
+    _ = shared;
 }

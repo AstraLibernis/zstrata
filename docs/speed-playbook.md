@@ -8,7 +8,8 @@ being worked on, one at a time.
 
 Windows numbers: `docs/data/runs/run15-18-windows.csv` (spread
 `docs/data/strata-spread-windows-speed.csv`), medians of 4 full runs, 2026-11-08. Linux numbers:
-runs 1-5 (2026-10-15). Rows marked "Windows only" have not been run on Linux yet. Tags:
+runs 1-5 (2026-10-15); rules 14-18 from native Fedora, runs 29-36 (2026-11-26,
+`measurements.md`, "Linux gaps"). Rows marked "Windows only" predate those runs. Tags:
 [MEASURED] from these runs, [DERIVED] reasoned from them.
 
 ## The rules
@@ -25,7 +26,10 @@ Dependent dispatches in one command buffer, with a barrier between each, pay it 
 | 64 | 44.4 us | 1.5 us |
 | 256 | 47.7 us | 0.85 us |
 
-[MEASURED, `link --only batch`, Windows only.] 55x at 256. **Apply:** record a whole training
+[MEASURED, `link --only batch`, Windows runs 15-18.] 55x at 256. Linux (runs 37-40; with
+`--gpu-warm`, runs 33-36): one submit each 33-42 us (17-23 warmed); all in one submit 42.6 /
+9.4 / 3.6 / 2.0 / 1.5 us per dispatch at 1 / 4 / 16 / 64 / 256 (17.8 / 6.4 / 2.6 / 1.4 / 0.93
+warmed): 22x at 256. **Apply:** record a whole training
 step, frame or pipeline of kernels into one command buffer; never submit + wait per layer or
 per step. This is the biggest single lever, and it also removes most of the Windows round-trip
 penalty (rule 2) because there are fewer round trips to pay for.
@@ -39,9 +43,10 @@ After a submit, how the CPU waits decides both latency and the CPU it burns:
 | spin (poll vkGetFenceStatus) | 44.2 us | 2861 us | 2883 us (a whole core) |
 | hybrid (poll 50 us, then block) | 44.1 us | 2886 us | 91 us |
 
-[MEASURED, `link --only roundtrip,wait`, prerecorded buffer, Windows only.] Blocking costs
-~5-10 us on Windows because the kernel has to wake the thread; Linux's blocking round trip is
-already 33.8 us. **Apply:** `Commands.resubmit(ctx, .hybrid)` from `src/gpu.zig` (bounded: the
+[MEASURED, `link --only roundtrip,wait`, prerecorded buffer, Windows runs 15-18.] Blocking costs
+~5-10 us on Windows because the kernel has to wake the thread. On Linux (runs 37-40) the three
+waits tie: empty round trip 31.5 / 30.5 / 30.5 us, and the same job's CPU cost is 5 us blocking,
+55 us hybrid, a whole core spinning; the hybrid wait buys nothing there but costs little. **Apply:** `Commands.resubmit(ctx, .hybrid)` from `src/gpu.zig` (bounded: the
 spin has a 10 s guard) wherever a short GPU job sits on the critical path (inference of one
 batch, readbacks). Plain `.block` everywhere else. Never `.spin` on long jobs.
 
@@ -116,7 +121,7 @@ tile or network size, and keep the validation layer on in tests (it caught this)
 | | Linux | Windows |
 |---|---|---|
 | spawn + join, Zig default stack (16 MiB) | 9 us | 92 us |
-| spawn + join, 1 MiB stack | not run | 58 us |
+| spawn + join, 1 MiB stack | 8 us | 58 us |
 | hand work to a pool, workers awake | 0.16-0.56 us (2-8 threads) | 0.12-0.49 us |
 
 [MEASURED, `cpu --only sync`.] Zig's std commits the whole default stack up front on Windows
@@ -127,13 +132,14 @@ plenty for ordinary code); never spawn per task.
 ### 10. Let idle pool workers sleep, not spin or yield
 A pool whose workers yield forever looks fast (0.4 us to start work after idle) but keeps every
 core busy. Sleeping on the epoch (futex on Linux, `RtlWaitOnAddress` on Windows) costs 10.5 /
-15.9 / 26.0 us to wake 2 / 4 / 8 threads on Windows (Linux 20-29 us). [MEASURED,
+15.9 / 26.0 us to wake 2 / 4 / 8 threads on Windows (Linux 12 / 26 / 26 us, 36 for 16). [MEASURED,
 `pool-after-idle`.] **Apply:** spin a budget, then park: `src/cpu/pool.zig` is the reference;
 its tests assert that idle helpers are really asleep.
 
 ### 11. Reuse allocations
 Writing freshly allocated memory runs at half the speed of rewriting it: 1 GiB first write 11.3
-vs 20.9 GB/s on Windows (Linux 4.6 vs 10.4). [MEASURED, `cpu --only alloc`.] **Apply:** keep
+vs 20.9 GB/s on Windows (Linux, 4 KiB pages: 8.2 vs 21.0; with 2 MiB pages the first write is
+not slower, rule 15). [MEASURED, `cpu --only alloc`.] **Apply:** keep
 scratch buffers across rounds instead of allocating per round.
 
 ### 12. Leave headroom on the CPU when running below normal priority
@@ -164,6 +170,51 @@ routine: even scalar math runs 10x slower [DERIVED from scalar 0.0020 vs 0.0197 
 `std.simd.suggestVectorLength` rather than a fixed 16. Never ship below v3 code that uses
 `@mulAdd`.
 
+### 14. Align big buffers to the page, not to `malloc`
+With libc linked, Zig's general allocator is glibc `malloc`, and a big block from it starts 16
+bytes into a cache line: every 64-byte vector load then touches two lines. One thread reading
+an L1-sized set: 334 GB/s from such a block, 643 page-aligned (Windows' heap already aligns:
+633). [MEASURED, `cpu --only stream`.] **Apply:** buffers read or written with vectors come from
+`zstrata.mem.allocBig` (`src/lib/mem.zig`), or `alignedAlloc(T, .@"64", n)`.
+
+### 15. On Linux, ask for huge pages
+Transparent huge pages are `madvise`-only on Fedora, so a plain allocation gets 4 KiB pages:
+1 GiB first write 8.2 GB/s against 24.1 with `MADV_HUGEPAGE` (Windows 10.9); random reads in
+64 MiB 17.9 -> 10.8 ns, in 1 GiB 89 -> 75 ns. Rewriting is the same either way (21 GB/s).
+[MEASURED, `cpu --only alloc,chase`.] **Apply:** `allocBig(T, n, .huge)` for anything from 2 MiB
+up. No privilege needed. Rule 11 still holds, with a smaller factor.
+
+### 16. On Linux, a cold GPU runs at half clock: keep it warm, or make jobs long
+amdgpu's default power level starts work at ~1.6 GHz and reaches 3.2-3.4 GHz only after ~0.5 s
+of unbroken load; ~0.1 s of light load drops it again. Every job shorter than that pays 2x
+(1M-step chain 16.7 ms cold, 8.3 ms warmed; Windows 7.2). `gpu/warm.zig` keeps one lane busy
+on the second compute queue and holds the clock, with no root. It costs: staged uploads from
+256 MiB 0.74x, launch of a round trip 20 -> 71 us. [MEASURED, `--gpu-warm`, `tools/linux/clkrun.py`.]
+**Apply:** for bursts of short kernels (inference, per-frame compute) run a warmer while the
+burst lasts, with jobs of ~0.2 s (short warmer jobs flush the GPU caches; one of 4 s stalled
+the other queue); not while streaming data over the link. Rule 1 helps here too: one long
+submit ramps the clock, many short ones never do.
+
+### 17. In shaders, do several steps per loop round
+RADV's loop header (`s_wait_alu`, compare, branch) costs about one multiply, and RADV loads a
+buffer's descriptor again at every use, so a tight loop pays both on every step. Unrolled by
+hand: dependent float chain 8.3 -> 5.5 ns/step (4 per round; Windows 7.2 with the old shader),
+scalar load chain 20.4 -> 11.7 ns (32 per round; Windows 11.7), fma at 4 values per lane 33 ->
+42 TFLOP/s (Windows 39). Same operations in the same order, so results stay bit-equal.
+[MEASURED, `cross --only chains,chain-long`, `gpu --only chase,alu`; `RADV_DEBUG=shaders`
+shows the code.] **Apply:** in hot shader loops with a small body, write 4-32 steps per round
+plus a remainder loop; move loop-invariant buffer reads into locals before the loop (RADV does
+not, AMD's compiler does: rule 7).
+
+### 18. Measure the GPU with the screen on, and know the memory clock
+With the display off (locked desktop), the GPU's memory clock idles at 96 MHz instead of 1258
+and follows load slowly: GPU latency past the caches read 430-850 ns instead of 200-330. Even
+with the screen on, light memory work ran 1.2-1.45x behind Windows; with the memory clock
+held at its top it is within 10% (512 MiB: 255-265 ns, Windows 240-248).
+[MEASURED, runs 29-40 and two runs under the stable pstate.] **Apply:** note the display
+state with any GPU memory number; for an unattended run hold the memory clock with
+`tools/linux/pstate.py` (which also fixes the core clock at 2370 MHz, so not for ALU rows).
+
 ## How to measure, so the numbers hold
 
 - ReleaseFast for timing, Debug/ReleaseSafe for correctness. Never time Debug.
@@ -179,8 +230,9 @@ routine: even scalar math runs 10x slower [DERIVED from scalar 0.0020 vs 0.0197 
 
 | project | rules most likely to pay [DERIVED] |
 |---|---|
-| GPU network projects | 1, 2, 3, 4, 5, 6, 7, 8 |
-| Vulkan lab projects | 1, 2, 5, 6, 8 |
-| zmural (GPU wallpaper) | 1, 3, 8; the frame loop is the submit loop |
+| GPU network projects | 1, 2, 3, 4, 5, 6, 7, 8; on Linux 16 (short kernels), 17 (inner loops), 18 when measuring |
+| Vulkan lab projects | 1, 2, 5, 6, 8, 17, 18 |
+| zmural (GPU wallpaper) | 1, 3, 8; the frame loop is the submit loop. 16 does not apply: a frame loop keeps the GPU busy by itself [DERIVED] |
 | zarbor (trees, CPU) | 9 (its pool spawns helpers with the 16 MiB default), 10 (done in c639dbb), 11, 12; 4 says trees go to the GPU only from ~4K rows |
-| CPU math projects | 9, 11, 12 |
+| CPU math projects | 9, 11, 12, 14, 15 |
+| anything with buffers of 2 MiB or more read by vectors (zarbor's feature matrices, zscour) | 14, 15 |
