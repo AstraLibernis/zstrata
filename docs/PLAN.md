@@ -49,8 +49,9 @@ how to apply them: `docs/speed-playbook.md`.
 4 after with the warmer (run33-36), 4 after without (run37-40): aligned 2 MiB-page buffers (`lib/mem.zig`), the GPU keep-warm job
 (`--gpu-warm`, `gpu/warm.zig`), loops unrolled in `chains`, `chase` and `fma` shaders.
 `measurements.md`, "Linux gaps" and "Ceiling experiments"; playbook rules 14-18.
-Since 2026-11-27 the custom GPU profile (GFXCLK min active 3300) replaces the warmer in runs
-(`zig build runs`; runs 41-48). Gaps are tracked against the ceiling target below. Open
+From 2026-11-27 to 2026-12-04 a hand-written CUSTOM GPU profile (GFXCLK min active 3300)
+replaced the warmer in runs (`zig build runs`; runs 41-56). It is retired: the baseline is
+the card's default (below, "What zstrata does and does not do"). Gaps are tracked against the ceiling target below. Open
 outside it:
 - Windows rerun with the current code (new shaders: alu, lanes, occupancy, gpu chase, chains GPU
   rows; the chase rings under 2 MiB on huge pages; the download split)
@@ -272,7 +273,7 @@ Still proposed, waiting for the owner:
 4. Screen-on session: one more item, the three full sets (default, COMPUTE, VR) repeated
    with the screen on before the numbers are used anywhere.
 - **Gate:** the screen-on repeat ranks the three the same way; `zig build test` passes;
-  the ceiling exceptions that name the custom profile are re-read against the VR set.
+  the ceiling exceptions that name the custom profile are re-read against the default set.
 
 ### Survey: ask the devices first (2026-12-04, accepted by the owner; S-1 and S-2 done)
 **Owner (2026-12-04):** before testing, zstrata asks the devices what mode they are in, what

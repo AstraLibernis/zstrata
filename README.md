@@ -38,6 +38,14 @@ zig-out/bin/zstrata gpu --list-stats # the per-shader statistics this driver rep
 ```
 
 - Plan and progress: [`docs/PLAN.md`](docs/PLAN.md)
+- **Survey:** `zig-out/bin/zstrata survey [--out FILE]` asks the devices what they are, the mode
+  each is in, what it offers and how each setting is set, then writes every value named for a
+  setting once, notes the device's answer and puts it back (`--read-only` skips the writes).
+  Nothing is measured. Each set of runs keeps a read-only survey beside it, and the comparing
+  tools print the survey lines that differ between two sets
+- **Only shipped settings.** zstrata maps what is available without tuning the hardware or the
+  drivers: it selects among settings the card or driver ships and never supplies its own
+  numbers. The untouched default is the baseline; everything else is compared against it
 - **Findings live outside this repository.** zstrata is the machine that surveys and measures;
   what it finds on one computer (run files, surveys, the notes on the numbers, the built page)
   is kept in a folder beside it, `../zstrata-findings`, or where `$ZSTRATA_FINDINGS` points
@@ -63,7 +71,8 @@ Runs on Linux and Windows from the same source; OS-specific calls sit behind
 - **Linux:** Vulkan through RADV, using the persisted stack in `~/.local/vulkan`
   (`tools/env.sh`; `VKPREFIX` overrides). `tools/drive.zig` runs the program under chosen GPU
   power settings and always puts the card back: `zig build runs -- --out DIR TAG N` (N full
-  runs under the custom profile), `zig build ab` (two argument lists alternated, for `--try`
+  runs under the baseline, the card's default; `--profile P` for a stock profile compared
+  against it), `zig build ab` (two argument lists alternated, for `--try`
   variants), `zig build profiles`, `zig build clkrun` (a run with the GPU clock beside every
   row), `zig build pstate` (hold amdgpu's stable pstate), `zig build proftab`.
   `tools/linux/poolperf.zig` reads hardware counters around the pool round trip.
@@ -144,6 +153,10 @@ off in test builds); `gpu.validation_messages` counts validation warnings and er
   with runs made before; `alloc` gains `*-small-pages` rows on Linux; `tools/linux/`. 2026-11-27: `cpu,chase` rings
   under 2 MiB are cut from a huge page on Linux (rows under 2 MiB not comparable with earlier Linux
   runs); `link,download` gains `gpu-copy-only` and `copy-out-only`; the Linux ceiling target.
+  2026-12-04: `zstrata survey` (what the devices report, and whether each setting answers a
+  write); runs keep a survey; the card's default profile is the baseline of `zig build runs`
+  (the hand-written CUSTOM profile line is retired); findings moved out of the repository
+  (`tools/findings.zig`) and the history renewed without them.
 - **0.2.0** (2026-11-25): `report.progress` defaults to off in any test build; the Vulkan
   loader's notes are dropped unless `gpu.show_loader_notes` is set; the missing-validation-layer
   warning names `VK_ADD_LAYER_PATH` on Windows and `tools/env.sh` elsewhere.
