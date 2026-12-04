@@ -10,13 +10,13 @@
 //!     zig build archive                                 is every kept run in the era log?
 //!
 //! Each side is pooled as repeats, so it must be the runs of one set, and both sides of one
-//! era (`docs/data/eras.tsv`); `--mix-eras` goes on anyway and prints what changed between
+//! era (`eras.tsv` in the findings folder); `--mix-eras` goes on anyway and prints what changed between
 //! them. The `meta` rows that differ between the sides are printed first. Exit 0 = nothing
 //! found (gate: no row moved; ceiling: target met), 1 = something found, 2 = refused.
 //!
 //! gate: a row is listed when its before and after ranges do not overlap AND its median moved
 //! by more than its own before-spread ((max - min) / median, at least 2%). A listed row is not
-//! yet a change: some rows have two values and the build picks one (docs/measurements.md,
+//! yet a change: some rows have two values and the build picks one (../zstrata-findings/measurements.md,
 //! "Shared timing code"), so look the row up in the sets of earlier builds first.
 //!
 //! cmp, ceiling: the advantage of a row is how much better the reference's median is (over 1 =
@@ -24,19 +24,22 @@
 //!
 //! ceiling: a row is a gap when the reference is more than 1.10x ahead and the two ranges do
 //! not overlap; a probe/variant with 3 rows or more is a gap when its median advantage is over
-//! 1.05x. A gap is accepted when `docs/ceiling-exceptions.tsv` names it with a cause outside
+//! 1.05x. A gap is accepted when `ceiling-exceptions.tsv` (findings folder) names it with a cause outside
 //! the code (power, driver, permission), as `tried` (one bounded experiment, recorded, did not
 //! close it) or as `dominated` (never the best variant on either system). Anything else is
 //! open. Rows where we are ahead are never work items.
 
 const std = @import("std");
+const findings = @import("findings.zig");
 const runs = @import("runs.zig");
 const eras = @import("eras.zig");
+const surveys = @import("surveys.zig");
 
 const row_limit = 1.10;
 const group_limit = 1.05;
-const exceptions_path = "docs/ceiling-exceptions.tsv";
-const runs_dir = "docs/data/runs";
+// Names inside the findings folder (findings.zig).
+const exceptions_name = "ceiling-exceptions.tsv";
+const runs_name = "runs";
 
 /// One measurement present on both sides.
 const Pair = struct {
@@ -227,16 +230,23 @@ fn ceiling(arena: std.mem.Allocator, out: *std.Io.Writer, a: *const runs.Side, b
     return @intFromBool(open != 0);
 }
 
-/// The archive against its log: every numbered run file in docs/data/runs has a set in
+/// The archive against its log: every numbered run file in the findings folder's runs/ has a set in
 /// eras.tsv, and the log is in order. Part of `zig build test`, so a new set of runs cannot be
-/// committed without its row.
+/// kept without its row. A checkout with no findings folder has nothing to check.
 fn archive(arena: std.mem.Allocator, io: std.Io, out: *std.Io.Writer) !u8 {
-    const text = std.Io.Dir.cwd().readFileAlloc(io, eras.path, arena, .limited(1 << 20)) catch |e|
-        runs.fail("{s}: {t} (run from the repository root, as `zig build` does)", .{ eras.path, e });
+    const eras_path = findings.at(arena, eras.file_name);
+    const runs_dir = findings.at(arena, runs_name);
+    const text = std.Io.Dir.cwd().readFileAlloc(io, eras_path, arena, .limited(1 << 20)) catch |e| switch (e) {
+        error.FileNotFound => {
+            try out.print("archive: no {s} ({s}): nothing to check\n", .{ eras_path, findings.hint });
+            return 0;
+        },
+        else => runs.fail("{s}: {t}", .{ eras_path, e }),
+    };
     const sets = try eras.parse(arena, text);
     var bad: usize = 0;
     if (eras.fault(sets)) |what| {
-        try out.print("{s}: {s}\n", .{ eras.path, what });
+        try out.print("{s}: {s}\n", .{ eras_path, what });
         bad += 1;
     }
     var dir = std.Io.Dir.cwd().openDir(io, runs_dir, .{ .iterate = true }) catch |e| runs.fail("{s}: {t}", .{ runs_dir, e });
@@ -247,7 +257,7 @@ fn archive(arena: std.mem.Allocator, io: std.Io, out: *std.Io.Writer) !u8 {
         if (!std.mem.startsWith(u8, entry.name, "run") or !std.mem.endsWith(u8, entry.name, ".csv")) continue;
         files += 1;
         if (eras.find(sets, entry.name) != null) continue;
-        try out.print("{s}/{s}: no set in {s} holds this run\n", .{ runs_dir, entry.name, eras.path });
+        try out.print("{s}/{s}: no set in {s} holds this run\n", .{ runs_dir, entry.name, eras_path });
         bad += 1;
     }
     try out.print("archive: {d} numbered run files, {d} sets, {d} fault(s)\n", .{ files, sets.len, bad });
@@ -259,6 +269,7 @@ const Mode = enum { gate, cmp, ceiling, archive };
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const io = init.io;
+    findings.init(init.environ_map);
     const argv = try init.minimal.args.toSlice(arena);
     const mode = if (argv.len > 1) std.meta.stringToEnum(Mode, argv[1]) else null;
     var buf: [4096]u8 = undefined;
@@ -277,14 +288,20 @@ pub fn main(init: std.process.Init) !void {
     const b = try runs.Side.load(arena, io, args.sides[1]);
     const names: []const []const u8 = if (mode.? == .gate) &.{ "before", "after" } else &.{ "reference", "ours" };
     _ = runs.Conditions.printDifferences(names, &.{ &a.conditions, &b.conditions });
+    // What the devices said at the start and the end of each set (tools/surveys.zig); on stderr,
+    // with the conditions.
+    var said: std.Io.Writer.Allocating = .init(arena);
+    _ = try surveys.printBetween(arena, &said.writer, .{ names[0], names[1] }, .{ try surveys.load(arena, io, args.sides[0]), try surveys.load(arena, io, args.sides[1]) });
+    std.debug.print("{s}", .{said.written()});
 
     const code = switch (mode.?) {
         .gate => try gate(arena, out, &a, &b),
         .cmp => try cmp(arena, out, &a, &b),
         .archive => unreachable,
         .ceiling => blk: {
+            const exceptions_path = findings.at(arena, exceptions_name);
             const text = std.Io.Dir.cwd().readFileAlloc(io, exceptions_path, arena, .limited(1 << 20)) catch |e|
-                runs.fail("{s}: {t} (run from the repository root, as `zig build` does)", .{ exceptions_path, e });
+                runs.fail("{s}: {t} ({s})", .{ exceptions_path, e, findings.hint });
             break :blk try ceiling(arena, out, &a, &b, try parseExceptions(arena, text));
         },
     };
@@ -338,5 +355,6 @@ test "compare: ceiling is open on an unexplained gap and met once an exception a
 }
 
 test {
+    _ = surveys;
     _ = runs;
 }

@@ -3,9 +3,10 @@
 
 //! What the tools that read run files share (`spread`, `compare`): the command line (sides
 //! of runs separated by `--`), the rows of a side keyed by measurement, the `meta` rows that
-//! say how each run was made, and the rule of `docs/data/eras.tsv` (eras.zig) applied to it.
+//! say how each run was made, and the rule of `eras.tsv` (eras.zig) applied to it.
 
 const std = @import("std");
+const findings = @import("findings.zig");
 const eras = @import("eras.zig");
 
 /// The values one measurement took over the runs of a side.
@@ -138,7 +139,8 @@ pub const Conditions = struct {
     }
 };
 
-pub const renames_path = "docs/data/renames.tsv";
+/// Its name inside the findings folder.
+pub const renames_name = "renames.tsv";
 
 /// Old row names and what they are called now ("device,probe,variant" each).
 pub const Renames = struct {
@@ -158,8 +160,9 @@ pub const Renames = struct {
     }
 
     pub fn load(arena: std.mem.Allocator, io: std.Io) !Renames {
+        const renames_path = findings.at(arena, renames_name);
         const text = std.Io.Dir.cwd().readFileAlloc(io, renames_path, arena, .limited(1 << 20)) catch |e|
-            fail("{s}: {t} (run from the repository root, as `zig build` does)", .{ renames_path, e });
+            fail("{s}: {t} ({s})", .{ renames_path, e, findings.hint });
         return parse(arena, text);
     }
 
@@ -188,12 +191,12 @@ pub const Side = struct {
     /// The rows of one run file's text.
     pub fn addText(side: *Side, arena: std.mem.Allocator, file: []const u8, text: []const u8) !void {
         var lines = std.mem.tokenizeScalar(u8, text, '\n');
-        const header = lines.next() orelse "";
-        if (!std.mem.startsWith(u8, header, "device,probe,variant,x,y,value,unit")) fail("{s}: not a zstrata run file", .{file});
         while (lines.next()) |line| {
+            // The header; some older spot files were saved without it.
+            if (std.mem.startsWith(u8, line, "device,probe,variant,")) continue;
             var f: [7][]const u8 = undefined;
             var it = std.mem.splitScalar(u8, std.mem.trimEnd(u8, line, "\r"), ',');
-            for (&f) |*field| field.* = it.next() orelse fail("{s}: short row: {s}", .{ file, line });
+            for (&f) |*field| field.* = it.next() orelse fail("{s}: not a zstrata run file (a row with fewer than 7 fields): {s}", .{ file, line });
             if (std.mem.eql(u8, f[0], "meta")) {
                 try side.conditions.add(arena, f[1], f[2], f[5], f[6]);
                 continue;
@@ -255,8 +258,9 @@ pub fn judge(arena: std.mem.Allocator, sets: []const eras.Set, sides: []const []
 /// Applies `judge` to a command line: names the files eras.tsv does not list, prints every
 /// boundary crossed, and exits with 2 unless `--mix-eras` was given.
 pub fn checkEras(arena: std.mem.Allocator, io: std.Io, args: Args) !void {
-    const text = std.Io.Dir.cwd().readFileAlloc(io, eras.path, arena, .limited(1 << 20)) catch |e|
-        fail("{s}: {t} (run from the repository root, as `zig build` does)", .{ eras.path, e });
+    const eras_path = findings.at(arena, eras.file_name);
+    const text = std.Io.Dir.cwd().readFileAlloc(io, eras_path, arena, .limited(1 << 20)) catch |e|
+        fail("{s}: {t} ({s})", .{ eras_path, e, findings.hint });
     const sets = try eras.parse(arena, text);
     for (args.sides) |files| for (files) |file| {
         if (eras.find(sets, file) == null) std.debug.print("eras: {s} is not in eras.tsv, not judged\n", .{file});
@@ -344,4 +348,5 @@ test "runs: glob, units and groups" {
 
 test {
     _ = eras;
+    _ = findings;
 }

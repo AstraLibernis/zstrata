@@ -6,8 +6,8 @@ the probe that measures it is named so it can be re-run (`zig build run -Doptimi
 -- <part> --only <probe>`). Applying a rule to another project happens when that project is
 being worked on, one at a time.
 
-Windows numbers: `docs/data/runs/run15-18-windows.csv` (spread
-`docs/data/strata-spread-windows-speed.csv`), medians of 4 full runs, 2026-11-08. Linux numbers:
+Windows numbers: `../zstrata-findings/runs/run15-18-windows.csv` (spread
+`../zstrata-findings/strata-spread-windows-speed.csv`), medians of 4 full runs, 2026-11-08. Linux numbers:
 runs 1-5 (2026-10-15); rules 14-18 from native Fedora, runs 29-36 (2026-11-26,
 `measurements.md`, "Linux gaps"). Rows marked "Windows only" predate those runs. Tags:
 [MEASURED] from these runs, [DERIVED] reasoned from them.
@@ -189,7 +189,7 @@ amdgpu's default power level starts work at ~1.6 GHz and reaches 3.2-3.4 GHz onl
 of unbroken load; ~0.1 s of light load drops it again. Every job shorter than that pays 2x
 (1M-step chain 16.7 ms cold, 8.3 ms warmed; Windows 7.2). `gpu/warm.zig` keeps one lane busy
 on the second compute queue and holds the clock, with no root. It costs: staged uploads from
-256 MiB 0.74x, launch of a round trip 20 -> 71 us. [MEASURED, `--gpu-warm`, `tools/linux/clkrun.py`.]
+256 MiB 0.74x, launch of a round trip 20 -> 71 us. [MEASURED, `--gpu-warm`, `zig build clkrun`.]
 **Apply:** for bursts of short kernels (inference, per-frame compute) run a warmer while the
 burst lasts, with jobs of ~0.2 s (short warmer jobs flush the GPU caches; one of 4 s stalled
 the other queue); not while streaming data over the link. Rule 1 helps here too: one long
@@ -213,7 +213,7 @@ with the screen on, light memory work ran 1.2-1.45x behind Windows; with the mem
 held at its top it is within 10% (512 MiB: 255-265 ns, Windows 240-248).
 [MEASURED, runs 29-40 and two runs under the stable pstate.] **Apply:** note the display
 state with any GPU memory number; for an unattended run hold the memory clock with
-`tools/linux/pstate.py` (which also fixes the core clock at 2370 MHz, so not for ALU rows).
+`zig build pstate` (which also fixes the core clock at 2370 MHz, so not for ALU rows).
 
 ## How to measure, so the numbers hold
 

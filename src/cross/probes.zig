@@ -42,7 +42,7 @@ const reps = 5;
 /// Time per call of `r.run()` (ns): `reps` batches, each repeated to ~batch_ns.
 /// Not `common.calibrated` on purpose: with its growth rule (x8/x2, then scaled) the `map` rows
 /// ran 12-74% slower (cpu-1 16-64 KiB, gpu-resident 16-64 MiB), across two builds and then in
-/// one build with the rule switched (2026-11-30, docs/measurements.md). Why the count's path
+/// one build with the rule switched (2026-11-30, ../zstrata-findings/measurements.md). Why the count's path
 /// matters is not known.
 fn timeIt(r: anytype, quick: bool) !report.Time {
     if (quick) {

@@ -18,7 +18,7 @@ const mem = @import("zstrata").mem;
 
 const is_linux = builtin.os.tag == .linux;
 
-fn text(out: *std.Io.Writer, name: []const u8, value: []const u8) !void {
+pub fn text(out: *std.Io.Writer, name: []const u8, value: []const u8) !void {
     // One CSV field: no separators, no line ends.
     var buf: [200]u8 = undefined;
     const n = @min(value.len, buf.len);
@@ -122,7 +122,7 @@ fn moving(out: *std.Io.Writer, io: std.Io, arena: std.mem.Allocator, ctx: ?*cons
 /// The rows at the top of a run. `args` is the command line after the program's name.
 pub fn start(out: *std.Io.Writer, io: std.Io, arena: std.mem.Allocator, ctx: ?*const gpu.Context, args: []const []const u8) !void {
     // The build: its commit, and a hash of the program file itself, because two builds of one
-    // commit can place code differently and some rows follow that (docs/measurements.md).
+    // commit can place code differently and some rows follow that (../zstrata-findings/measurements.md).
     try text(out, "commit", commit);
     try text(out, "zig", builtin.zig_version_string);
     try text(out, "optimize", @tagName(builtin.mode));

@@ -10,7 +10,7 @@ const report = @import("report.zig");
 
 /// Variants under test (PLAN S10 step 3), switched on with `--try a,b`: one program runs both
 /// sides of an A/B, because two builds of the same code can differ by more than the change
-/// (docs/measurements.md, "Shared timing code"). Each is removed once decided.
+/// (../zstrata-findings/measurements.md, "Shared timing code"). Each is removed once decided.
 pub const Tries = struct {
     /// gpu chase: one untimed run at the final count before the timed ones. Screen off it
     /// made the rows far more repeatable (2026-11-30); to be repeated with the screen on.

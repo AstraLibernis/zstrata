@@ -4,7 +4,7 @@
 //! Big buffers the way the hardware wants them: page-aligned (so 64-byte vector loads never
 //! straddle two cache lines) and, on Linux, on 2 MiB pages.
 //!
-//! Why this exists (docs/measurements.md, "Linux gaps: ours or the OS?"):
+//! Why this exists (../zstrata-findings/measurements.md, "Linux gaps: ours or the OS?"):
 //!   - glibc's `malloc` returns big blocks 16 bytes into a cache line (its header comes
 //!     first), so every 64-byte load from such a block touches two lines: one thread reads an
 //!     L1-sized set at 334 GB/s instead of 648. Windows' heap hands out big blocks

@@ -27,7 +27,7 @@ other projects are checked against, so it depends on none of them (its thread po
   chains
 
 ```sh
-zig build run -Doptimize=ReleaseFast -- all > docs/data/strata.csv   # everything, one CSV
+zig build run -Doptimize=ReleaseFast -- all > ../zstrata-findings/strata.csv   # everything, one CSV
 zig build run -Doptimize=ReleaseFast -- cpu --only alu,chase         # some probes (no check)
 zig build run -Doptimize=ReleaseFast -- all --no-check               # full run without the check
 zig build run -Doptimize=ReleaseFast -- all --no-throttle            # opt out of Windows power throttling
@@ -38,12 +38,16 @@ zig-out/bin/zstrata gpu --list-stats # the per-shader statistics this driver rep
 ```
 
 - Plan and progress: [`docs/PLAN.md`](docs/PLAN.md)
-- Numbers and what they mean: [`docs/measurements.md`](docs/measurements.md)
+- **Findings live outside this repository.** zstrata is the machine that surveys and measures;
+  what it finds on one computer (run files, surveys, the notes on the numbers, the built page)
+  is kept in a folder beside it, `../zstrata-findings`, or where `$ZSTRATA_FINDINGS` points
+  (`tools/findings.zig`). The repository holds no measurements of anyone's hardware.
+- Numbers and what they mean: `../zstrata-findings/measurements.md`
 - What to do in other projects to stay fast (measured, both OSes):
   [`docs/speed-playbook.md`](docs/speed-playbook.md)
-- Page: `docs/page/strata.html` (rebuild: `zig build page`)
-- Run-to-run spread: `zig build spread -- docs/data/runs/run5[3-6]-*.csv` (the runs of one set)
-- Results archive: every run is kept in `docs/data/runs`; `docs/data/eras.tsv` says which runs
+- Page: `../zstrata-findings/page/strata.html` (rebuild: `zig build page`)
+- Run-to-run spread: `zig build spread -- ../zstrata-findings/runs/run5[3-6]-*.csv` (the runs of one set)
+- Results archive: every run is kept in `../zstrata-findings/runs`; `../zstrata-findings/eras.tsv` says which runs
   are repeats of each other and what changed between sets. The tools refuse to mix sets or
   eras unless given `--mix-eras`
 - Two sets of runs against each other (`tools/compare.zig`): `zig build gate -- BEFORE... --
@@ -57,10 +61,14 @@ Runs on Linux and Windows from the same source; OS-specific calls sit behind
 (sleeping workers) and the loader in `src/gpu.zig`.
 
 - **Linux:** Vulkan through RADV, using the persisted stack in `~/.local/vulkan`
-  (`tools/env.sh`; `VKPREFIX` overrides). `tools/linux/` has the helpers behind the Linux
-  findings: `clkrun.py` (a run with the GPU clock beside every row), `pstate.py` (hold
-  amdgpu's stable pstate), `poolperf.zig` (pool round trip with hardware
-  counters).
+  (`tools/env.sh`; `VKPREFIX` overrides). `tools/drive.zig` runs the program under chosen GPU
+  power settings and always puts the card back: `zig build runs -- --out DIR TAG N` (N full
+  runs under the custom profile), `zig build ab` (two argument lists alternated, for `--try`
+  variants), `zig build profiles`, `zig build clkrun` (a run with the GPU clock beside every
+  row), `zig build pstate` (hold amdgpu's stable pstate), `zig build proftab`.
+  `tools/linux/poolperf.zig` reads hardware counters around the pool round trip.
+- **Everything the project runs on is Zig.** Python is only ever a separate second source to
+  confirm or refute a finding, never part of the build, the tests or the tools.
 - **Windows:** AMD's driver (it ships `vulkan-1.dll`). The build needs `glslc` from shaderc at
   `%USERPROFILE%\.local\shaderc\bin` (`VKPREFIX` overrides); the tests need the Khronos
   validation layer at `%USERPROFILE%\.local\vk-layers` (`VKLAYERS` overrides). Both are

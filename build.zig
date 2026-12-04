@@ -52,14 +52,14 @@ pub fn build(b: *std.Build) void {
     run.addPassthruArgs();
     b.step("run", "Measure the machine (parts: cpu link gpu cross all)").dependOn(&run.step);
 
-    // The page: docs/page/strata.html from its source, the chart helpers and the CSV.
+    // The page: ../zstrata-findings/page/strata.html from its source, the chart helpers and the CSV.
     const page = b.addRunArtifact(b.addExecutable(.{ .name = "page", .root_module = b.createModule(.{
         .root_source_file = b.path("tools/page.zig"),
         .target = target,
         .optimize = optimize,
     }) }));
     page.setCwd(b.path("."));
-    b.step("page", "Rebuild docs/page/strata.html from docs/data/strata.csv").dependOn(&page.step);
+    b.step("page", "Rebuild ../zstrata-findings/page/strata.html from ../zstrata-findings/strata.csv").dependOn(&page.step);
 
     // Repeatability: per-measurement median, range and spread over several run CSVs.
     const spread_mod = b.createModule(.{
@@ -72,12 +72,20 @@ pub fn build(b: *std.Build) void {
     spread.addPassthruArgs();
     b.step("spread", "Run-to-run spread of one set of runs: zig build spread -- a.csv b.csv ...").dependOn(&spread.step);
 
+    // The survey's file format and comparisons (src/survey.zig, std only), for the tools.
+    const survey_mod = b.createModule(.{
+        .root_source_file = b.path("src/survey.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
     // Two sets of runs against each other (tools/compare.zig).
     const compare_mod = b.createModule(.{
         .root_source_file = b.path("tools/compare.zig"),
         .target = target,
         .optimize = optimize,
     });
+    compare_mod.addImport("survey", survey_mod);
     const compare_exe = b.addExecutable(.{ .name = "compare", .root_module = compare_mod });
     inline for (.{
         .{ "gate", "Rows that moved beyond noise: zig build gate -- BEFORE... -- AFTER..." },
@@ -90,10 +98,35 @@ pub fn build(b: *std.Build) void {
         compare.addPassthruArgs();
         b.step(mode[0], mode[1]).dependOn(&compare.step);
     }
+    // Runs under chosen GPU power settings, and the Linux helpers (tools/drive.zig).
+    const drive_mod = b.createModule(.{
+        .root_source_file = b.path("tools/drive.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    drive_mod.addImport("survey", survey_mod);
+    const drive_exe = b.addExecutable(.{ .name = "drive", .root_module = drive_mod });
+    inline for (.{
+        .{ "runs", "N full runs under the baseline (default) GPU profile: zig build runs -- --out DIR TAG N" },
+        .{ "ab", "Two argument lists alternated: zig build ab -- --out DIR NAME -- ARGS A -- ARGS B" },
+        .{ "profiles", "Short rows under each GPU power setting: zig build profiles -- --out DIR LEVEL:PROFILE" },
+        .{ "clkrun", "A run with the GPU clock beside every row: zig build clkrun -- [zstrata args]" },
+        .{ "pstate", "Hold an amdgpu stable pstate: zig build pstate -- RENDER_NODE SECONDS" },
+        .{ "proftab", "Selected rows of run files side by side: zig build proftab -- FILES..." },
+    }) |cmd| {
+        const drive = b.addRunArtifact(drive_exe);
+        drive.setCwd(b.path("."));
+        drive.addArg(cmd[0]);
+        drive.addPassthruArgs();
+        // The program it starts needs the same Vulkan stack the tests use.
+        useLocalVulkan(b, drive);
+        b.step(cmd[0], cmd[1]).dependOn(&drive.step);
+    }
+
     const archive = b.addRunArtifact(compare_exe);
     archive.setCwd(b.path("."));
     archive.addArg("archive");
-    b.step("archive", "Check that every kept run file is in docs/data/eras.tsv").dependOn(&archive.step);
+    b.step("archive", "Check that every kept run file is in ../zstrata-findings/eras.tsv").dependOn(&archive.step);
 
     // Tests open the real GPU; there is no mock.
     const tests = b.addRunArtifact(b.addTest(.{ .root_module = exe_mod }));
@@ -103,6 +136,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&lib_tests.step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = spread_mod })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = compare_mod })).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = drive_mod })).step);
     test_step.dependOn(&archive.step);
 
     // The projects that import this one, tested against this checkout (`--fork`), when they

@@ -6,12 +6,13 @@
 //! max and spread = (max - min) / median. A summary goes to stderr: rows per spread band, per
 //! device and probe, and the most variable rows.
 //!
-//!     zig build spread -- docs/data/runs/run4[5-8]-*.csv > spread.csv
+//!     zig build spread -- ../zstrata-findings/runs/run4[5-8]-*.csv > spread.csv
 //!
-//! The runs must be repeats of each other (one set of `docs/data/eras.tsv`); `--mix-eras`
+//! The runs must be repeats of each other (one set of `eras.tsv`); `--mix-eras`
 //! pools runs of different sets anyway and prints what changed between them.
 
 const std = @import("std");
+const findings = @import("findings.zig");
 const shared = @import("runs.zig");
 
 const Entry = struct {
@@ -35,10 +36,11 @@ const Stat = struct {
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const io = init.io;
+    findings.init(init.environ_map);
     const args = try shared.Args.parse(arena, try init.minimal.args.toSlice(arena));
     if (args.sides.len != 1 or args.sides[0].len < 3) shared.fail("usage: spread [--mix-eras] run1.csv run2.csv [...]", .{});
     const argv = args.sides[0];
-    // The runs must be repeats of each other: one set of docs/data/eras.tsv.
+    // The runs must be repeats of each other: one set of eras.tsv.
     try shared.checkEras(arena, io, .{ .mix = args.mix, .sides = &.{argv[1..]} });
 
     // Everything lives in the arena, freed when main returns.

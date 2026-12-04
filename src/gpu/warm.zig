@@ -6,7 +6,7 @@
 //! On Linux (amdgpu, power level `auto`) the RX 9070 XT's clock follows the load: about
 //! 1.6 GHz when a job starts, then, only after ~0.5 s of unbroken work, a climb to 3.2-3.4 GHz;
 //! ~0.1 s of light load and it is back down. A job shorter than that runs at half speed
-//! (docs/measurements.md, "Linux: the GPU clock"). AMD's Windows driver does not show this.
+//! (../zstrata-findings/measurements.md, "Linux: the GPU clock"). AMD's Windows driver does not show this.
 //!
 //! `Warmer` keeps one lane of the GPU busy from a helper thread, on the second compute queue
 //! (a different kernel ring, so it runs beside the measured work instead of in front of it).

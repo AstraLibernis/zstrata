@@ -361,7 +361,7 @@ fn ldsSum(lane: u32, stride: u32, iters: u32) f32 {
 /// Workgroups per stream dispatch. Every one must be on the GPU at once (shaders/stream.comp):
 /// on the RX 9070 XT 512 workgroups of 256 lanes fill every wave slot, and 1024 ran in two
 /// batches, which doubled every cache size. Two grids, because the L2 reads faster with fewer
-/// workgroups in flight (docs/measurements.md).
+/// workgroups in flight (../zstrata-findings/measurements.md).
 const stream_groups = [_]u32{ 256, 512 };
 
 fn probeStream(lab: *Lab, out: *std.Io.Writer) !void {

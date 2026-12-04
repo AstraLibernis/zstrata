@@ -222,7 +222,7 @@ __CSS__
   <div class="find">
     <div class="eyebrow">Every measurement</div>
     <h2>Raw table</h2>
-    <p>All rows of <code>docs/data/strata.csv</code> (generation 1). GPU rows also carry the driver's register, spill and occupancy counts. Generation 2's charts read <code>docs/data/strata-gen2.csv</code>: medians from Windows runs 23–26 and, for GPU read bandwidth, the 4 runs of the corrected test.</p>
+    <p>All rows of <code>../zstrata-findings/strata.csv</code> (generation 1). GPU rows also carry the driver's register, spill and occupancy counts. Generation 2's charts read <code>../zstrata-findings/strata-gen2.csv</code>: medians from Windows runs 23–26 and, for GPU read bandwidth, the 4 runs of the corrected test.</p>
   </div>
   <details><summary>Show all rows</summary><div class="tbl"><table id="raw"></table></div></details>
 </section>
@@ -237,7 +237,7 @@ __CSS__
 
 <script>
 const CSV = `__CSV__`;
-const CSV2 = `__CSV2__`; // generation 2 (Windows, 2026-11-08/09): docs/data/strata-gen2.csv
+const CSV2 = `__CSV2__`; // generation 2 (Windows, 2026-11-08/09): ../zstrata-findings/strata-gen2.csv
 const parseCsv = text => {
   const [head, ...lines] = text.trim().split("\n");
   const keys = head.split(",");

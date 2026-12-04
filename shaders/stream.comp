@@ -8,7 +8,7 @@
 // been read. That holds only while every workgroup is on the GPU at once: the host keeps the
 // grid small enough. A larger grid runs in batches, each batch touching only part of the
 // working set, and every cache level then looks twice as big (measured: 1024 workgroups on
-// the RX 9070 XT, docs/measurements.md).
+// the RX 9070 XT, ../zstrata-findings/measurements.md).
 #version 450
 layout(local_size_x = 256) in;
 layout(push_constant) uniform Push { uint nblocks; uint iters; } pc;

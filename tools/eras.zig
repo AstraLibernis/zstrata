@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AstraLibernis
 
-//! Which set of repeat runs a run file belongs to, from `docs/data/eras.tsv`, so a tool can
+//! Which set of repeat runs a run file belongs to, from `eras.tsv` in the findings folder (findings.zig), so a tool can
 //! refuse to pool runs that are not repeats of each other (runs.zig applies the rule).
 
 const std = @import("std");
 
-pub const path = "docs/data/eras.tsv";
+/// Its name inside the findings folder.
+pub const file_name = "eras.tsv";
 
 /// One row of eras.tsv: runs that may be pooled as repeats.
 pub const Set = struct {
@@ -101,7 +102,7 @@ test "eras: a file finds its set by run number or by name" {
     const sets = try parse(gpa, sample);
     defer gpa.free(sets);
     try std.testing.expectEqual(@as(usize, 3), sets.len);
-    try std.testing.expectEqualStrings("41-44", find(sets, "docs/data/runs/run42-linux-custom.csv").?.runs);
+    try std.testing.expectEqualStrings("41-44", find(sets, "../zstrata-findings/runs/run42-linux-custom.csv").?.runs);
     try std.testing.expectEqual(@as(u32, 2), find(sets, "run49-linux-custom-screenoff.csv").?.era);
     try std.testing.expectEqualStrings("second", find(sets, "x/evening-3-linux-custom.csv").?.change);
     try std.testing.expect(find(sets, "run4.csv") == null);

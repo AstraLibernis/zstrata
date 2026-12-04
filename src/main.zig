@@ -4,7 +4,7 @@
 //! zstrata: measure every layer of this machine (CPU, RAM, the CPU-GPU link, the GPU) with the
 //! same method, then run the same tasks on each to see where each kind of work belongs.
 //!
-//!     zig build run -Doptimize=ReleaseFast -- all > docs/data/strata.csv
+//!     zig build run -Doptimize=ReleaseFast -- all > ../zstrata-findings/strata.csv
 //!     zig build run -Doptimize=ReleaseFast -- cpu --only alu,chase
 //!     zig build run -Doptimize=ReleaseFast -- gpu --list-stats
 //!
@@ -21,6 +21,7 @@ const warm = @import("gpu/warm.zig");
 const link_probes = @import("link/probes.zig");
 const cross_probes = @import("cross/probes.zig");
 const meta = @import("meta.zig");
+const survey = @import("survey.zig");
 const common = @import("common.zig");
 
 pub const Part = enum { cpu, link, gpu, cross, all };
@@ -33,6 +34,17 @@ fn names(part: Part) []const []const u8 {
         .cross => &cross_probes.all,
         else => &.{},
     };
+}
+
+/// The survey of this machine, with what only the open Vulkan device knows added to it.
+fn surveyLines(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, ctx: ?*const gpu.Context, with_poke: bool) ![]const survey.Line {
+    var tested: survey.Tested = .{};
+    if (ctx) |c| {
+        var info: std.Io.Writer.Allocating = .init(arena);
+        try c.writeDeviceInfo(gpa, &info.writer);
+        tested = .{ .vendor = c.props.vendor_id, .device = c.props.device_id, .vulkan = info.written() };
+    }
+    return survey.ofThisMachine(io, arena, tested, with_poke);
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -48,6 +60,9 @@ pub fn main(init: std.process.Init) !void {
     var no_check = false;
     var no_throttle = false;
     var gpu_warm = false;
+    var survey_only = false;
+    var survey_out: ?[]const u8 = null;
+    var survey_read_only = false;
     var i: usize = 1;
     while (i < argv.len) : (i += 1) {
         const a = argv[i];
@@ -89,12 +104,23 @@ pub fn main(init: std.process.Init) !void {
             no_throttle = true;
         } else if (std.mem.eql(u8, a, "--gpu-warm")) {
             gpu_warm = true;
+        } else if (std.mem.eql(u8, a, "survey")) {
+            survey_only = true;
+        } else if (std.mem.eql(u8, a, "--read-only")) {
+            survey_read_only = true;
+        } else if (std.mem.eql(u8, a, "--out")) {
+            if (i + 1 >= argv.len) {
+                std.log.err("--out needs a file name, e.g. survey --out machine.survey.tsv", .{});
+                std.process.exit(2);
+            }
+            i += 1;
+            survey_out = argv[i];
         } else if (std.meta.stringToEnum(Part, a)) |p| {
             if (p == .all) {
                 try parts.appendSlice(arena, &.{ .cpu, .link, .gpu, .cross });
             } else try parts.append(arena, p);
         } else {
-            std.log.err("unknown argument: {s} (parts: cpu link gpu cross all; --only a,b; --try a,b; --no-check; --no-throttle; --gpu-warm; --list-stats; --device-info)", .{a});
+            std.log.err("unknown argument: {s} (parts: cpu link gpu cross all; survey [--read-only] [--out FILE]; --only a,b; --try a,b; --no-check; --no-throttle; --gpu-warm; --list-stats; --device-info)", .{a});
             std.process.exit(2);
         }
     }
@@ -109,15 +135,19 @@ pub fn main(init: std.process.Init) !void {
 
     // Open the GPU only when a part needs it, so the CPU map still runs on a machine whose
     // Vulkan driver is missing or broken.
-    const needs_gpu = list_stats or device_info or for (parts.items) |p| {
+    const needs_gpu = list_stats or device_info or survey_only or for (parts.items) |p| {
         if (p != .cpu) break true;
     } else false;
     var feats: gpu_probes.Features = .{};
-    var ctx: ?gpu.Context = if (needs_gpu) try gpu.Context.init(gpa, feats.options(quick)) else null;
+    // A survey still has the CPU, the memory and the card's files to report when Vulkan does not open.
+    var ctx: ?gpu.Context = if (!needs_gpu) null else gpu.Context.init(gpa, feats.options(quick)) catch |e| if (survey_only) no_gpu: {
+        report.note("survey: Vulkan did not open ({t}); the card's Vulkan facts are left out\n", .{e});
+        break :no_gpu null;
+    } else return e;
     defer if (ctx) |*c| c.deinit();
     const device = if (ctx) |*c| c.deviceName() else "not opened (cpu only)";
     report.note("gpu: {s}; cpu threads: {d}\n", .{ device, cpu_probes.cpuCount() });
-    var lab: ?gpu_probes.Lab = if (ctx) |*c| try gpu_probes.Lab.init(c, quick) else null;
+    var lab: ?gpu_probes.Lab = if (survey_only) null else if (ctx) |*c| try gpu_probes.Lab.init(c, quick) else null;
     defer if (lab) |*l| l.deinit();
 
     if (list_stats) return gpu_probes.listStats(&lab.?);
@@ -125,10 +155,27 @@ pub fn main(init: std.process.Init) !void {
         try ctx.?.writeDeviceInfo(gpa, out);
         return out.flush();
     }
+    const gpu_ctx: ?*const gpu.Context = if (ctx) |*c| c else null;
+    // Ask the devices first: what they are, the mode they are in, what they offer (survey.zig).
+    // `zstrata survey` also tries each setting once (a poke) unless `--read-only`; a run never does.
+    const surveyed = try surveyLines(io, gpa, arena, gpu_ctx, survey_only and !survey_read_only);
+    if (survey_only) {
+        if (survey_out) |path| {
+            var text: std.Io.Writer.Allocating = .init(arena);
+            try survey.write(&text.writer, surveyed);
+            try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = text.written() });
+            report.note("survey: {d} lines in {s}\n", .{ surveyed.len, path });
+            return;
+        }
+        try survey.write(out, surveyed);
+        return out.flush();
+    }
 
     try out.writeAll(report.header);
-    const gpu_ctx: ?*const gpu.Context = if (ctx) |*c| c else null;
     try meta.start(out, io, arena, gpu_ctx, argv[1..]);
+    // The survey's hash: two runs with the same one were made on the same machine in the same
+    // settings, as far as the devices say.
+    try meta.text(out, "survey", try arena.print("{x:0>16}", .{survey.hash(surveyed)}));
     // --no-throttle: opt this process out of Windows power throttling (host.noThrottling). The
     // row says whether it took effect, so a run file records how it was made.
     if (no_throttle) {
@@ -203,4 +250,5 @@ test {
     _ = cross_probes;
     _ = warm;
     _ = meta;
+    _ = survey;
 }

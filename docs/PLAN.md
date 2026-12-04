@@ -24,7 +24,7 @@ map, nets, trees, chains, chain-long; GPU results checked against the CPU at eve
 (mutation-checked).
 
 ## S5 Page and placement guide ✓
-`docs/page/strata.html`, published as a private Artifact: CPU and GPU ladders side by side with the link between, crossover charts, rules for where work
+`../zstrata-findings/page/strata.html`, published as a private Artifact: CPU and GPU ladders side by side with the link between, crossover charts, rules for where work
 and data go.
 
 ## S6 Native Windows ✓ (2026-11-08)
@@ -50,14 +50,14 @@ how to apply them: `docs/speed-playbook.md`.
 (`--gpu-warm`, `gpu/warm.zig`), loops unrolled in `chains`, `chase` and `fma` shaders.
 `measurements.md`, "Linux gaps" and "Ceiling experiments"; playbook rules 14-18.
 Since 2026-11-27 the custom GPU profile (GFXCLK min active 3300) replaces the warmer in runs
-(`tools/linux/fullruns.sh`; runs 41-48). Gaps are tracked against the ceiling target below. Open
+(`zig build runs`; runs 41-48). Gaps are tracked against the ceiling target below. Open
 outside it:
 - Windows rerun with the current code (new shaders: alu, lanes, occupancy, gpu chase, chains GPU
   rows; the chase rings under 2 MiB on huge pages; the download split)
 - the two rows that moved with the 2026-11-27 evening reboot (EPP), and whether the custom GPU
   profile stays the default: it now costs 10-17% on tiny GPU kernels and 25% on CPU reads of VRAM
 - core and memory clock both up (needs `pp_dpm_mclk`)
-- the page (`docs/page/strata.html`) and `docs/data/strata.csv` still show the 2026-10-15
+- the page (`../zstrata-findings/page/strata.html`) and `../zstrata-findings/strata.csv` still show the 2026-10-15
   container run
 
 ## Ceiling target (Linux against Windows, set 2026-11-27)
@@ -67,7 +67,7 @@ ahead are never work items. Check: `zig build ceiling -- <4 Windows runs> -- <4 
 
 - **Met when**, with 4 runs per side: no probe/variant (3+ rows) with a median Windows advantage
   over 1.05x, and no row over 1.10x whose runs do not overlap. The exception is a gap listed in
-  `docs/ceiling-exceptions.tsv` whose cause lies outside this code (`power`, `driver`,
+  `../zstrata-findings/ceiling-exceptions.tsv` whose cause lies outside this code (`power`, `driver`,
   `permission`) or that is `tried`.
 - **Each open gap gets one bounded experiment** (one named hypothesis, one A/B, a
   `measurements.md` entry). If it does not close the gap, list it as `tried` and stop. No second
@@ -139,7 +139,7 @@ baseline when the owner is home; runs 49-56 are screen-off.
   and after.
 
 ### 2. Results archive with eras ✓ (2026-11-30)
-**Done:** `docs/data/eras.tsv`: one row per set of repeat runs (runs, system, commit, date,
+**Done:** `../zstrata-findings/eras.tsv`: one row per set of repeat runs (runs, system, commit, date,
 conditions, what changed against the set before). Era 1 = runs 1-48 (four decimals), era 2 =
 runs 49 on (six decimals). All in Zig (`tools/eras.zig`, `runs.zig`, `compare.zig`,
 `spread.zig`): `zig build spread`, `gate` (the before/after check from step 1), `cmp` and
@@ -147,14 +147,15 @@ runs 49 on (six decimals). All in Zig (`tools/eras.zig`, `runs.zig`, `compare.zi
 eras; `--mix-eras` goes on anyway and prints what changed. Files the log does not list (spot
 experiments) are named and not judged. `zig build archive` (part of `zig build test`) fails
 when a numbered run file has no set in the log. The run files that were only in
-`~/workspace/notes/zstrata-run` are in `docs/data/runs`. **A new set of runs needs its row in
+`~/workspace/notes/zstrata-run` are in `../zstrata-findings/runs`. **A new set of runs needs its row in
 `eras.tsv` in the same commit.** The ceiling check against Windows now reads
 `zig build ceiling -- --mix-eras run2[3-6]-* -- <era 2 runs>` and prints the era boundary.
 **Owner (2026-11-30): everything primary is in Zig** (tests, tools, organisation). Python only
 as a small second source to confirm or refute an important speed finding, never something the
 build or the tests depend on: it costs more to maintain and cannot reach Zig's level of
-control. `cmp.py`, `ceiling.py`, `gate.py`, `eras.py` are gone; `clkrun.py`, `pstate.py` and
-`proftab.py` (GPU clock helpers from S9) remain and are not maintained further.
+control. `cmp.py`, `ceiling.py`, `gate.py`, `eras.py`, then `clkrun.py`, `pstate.py`, `proftab.py`
+and the shell scripts `fullruns.sh` and `profiles.sh` are gone: `tools/compare.zig` and
+`tools/drive.zig` replace them (`zig build gate|cmp|ceiling|archive|runs|ab|profiles|clkrun|pstate|proftab`).
 **Not settled by the log:** `measurements.md` gives EPP `performance` for 2026-11-26 and for the
 evening of 2026-11-27, while the open ceiling gap above assumes it was `balance_performance`
 for runs 41-44; neither was recorded with the runs. The step 3 meta rows end this.
@@ -169,7 +170,7 @@ decimals. Answer checks for the six GPU probes (`alu`, `lanes`, `occupancy`, `ld
 `coop`), each tried against a shader broken on purpose (`measurements.md`, "Answer checks").
 Row names by lane count: `cpu/alu` rows are `lanes-1|4|8|16` and `threads-lanes-8|16` (they
 were named after SSE, AVX2 and AVX-512, which only holds for a native build);
-`docs/data/renames.tsv` lets the tools read the old names as the new ones. The page source
+`../zstrata-findings/renames.tsv` lets the tools read the old names as the new ones. The page source
 still uses the old names (step 6). The A/Bs, screen off, one program with `--try` switches
 (`measurements.md`, "The measurement A/Bs of step 3"): even-count median adopted (mean of the
 middle two); `allocBig` in link and cross, the pinned main thread and the shared growth rule in
@@ -198,11 +199,13 @@ Everything below was measured with the screen off (owner away, 2026-11-30), wher
 clock idles at 96 MHz. To do in one sitting, with screen locking blocked (Power and Battery
 icon -> "Manually block sleep and screen locking") and everything else closed. A run's `meta`
 rows must then read `screens-on` 1 or more at start and end.
-1. **`--try chase-settle` A/B again** (`gpu --only chase`, off and on alternated, 3 rounds).
+1. **`--try chase-settle` A/B again**: `zig build ab -- --out DIR --rounds 3 chase -- gpu --only
+   chase -- gpu --only chase --try chase-settle`, then `zig build gate` and `zig build spread` on
+   the two sides.
    Screen off it left the medians alone and took rows under 2% spread from 25 to 56 of 70. Keep
    the settle run if that holds with the screen on; then remove the switch either way.
-2. **Era 3 baseline: 4 full runs** (runs 57-60) of the final code, with their row in
-   `docs/data/eras.tsv` in the same commit (`zig build archive` checks it). This is also the
+2. **Era 3 baseline: 4 full runs** (`zig build runs -- --out DIR run 4`; runs 57-60) of the final code, with their row in
+   `../zstrata-findings/eras.tsv` in the same commit (`zig build archive` checks it). This is also the
    screen-on baseline owed since step 0.
 3. **Checks on that set:** `zig build spread`; `zig build ceiling -- --mix-eras` against Windows
    runs 23-26; `zig build gate -- --mix-eras` against runs 53-56 to see what the screen and the
@@ -216,6 +219,108 @@ rows must then read `screens-on` 1 or more at start and end.
    decision; put one back only for a finding that is going to be written into a rule.
 6. Then steps 5 and 6.
 About 30 minutes of machine time without item 4.
+
+### What zstrata does and does not do (owner, 2026-12-04; agreed)
+**Owner:** "At its fundamentals Zstrata is meant to map and detect what is available without
+tuning the computer hardware or drivers." Tuning and overclocking can raise specific areas,
+but that is a different piece of work and not this project.
+Three things are kept apart: (1) what the silicon could physically do: not published, only
+reached by overclocking, out of scope; (2) what the card ships with: its stock clock table,
+power cap and profiles; (3) what the driver does by default (`auto`, profile 0).
+**Rule:** zstrata selects among settings the card or driver ships, and never supplies its own
+numbers. So: default and the stock profiles (VR among them) can be a baseline; the driver's
+levels (`high`, `profile_peak`) are labelled comparisons; the CUSTOM profile line is retired
+and its runs (41-56 and the 2026-12-04 `auto` sets) stay as history. No overdrive, no clock
+files written, no kernel or BIOS change. A gap between Linux and Windows on the same card is
+two drivers choosing differently with the same hardware, and is reported as that.
+Levels tried 2026-12-04 (`notes` 1204/levels): `profile_peak` holds the core at the table
+top (2332-2400 MHz), memory 1258 MHz, 126 W at idle; better than default on small rows and
+large vector chase, 37-38% worse on mid-size chase, 12-38% worse than VR on most compute
+rows. `perf_determinism` is refused by this card (the driver has it only for other chips).
+
+### GPU power setting: the default is the baseline (2026-12-04, decided by the owner)
+**Owner (2026-12-04):** zstrata finds the limits of what is normally available; no
+overclocking, and away from hand-written settings. Map what the default and the other
+profiles do. Measured the same day, screen off (`measurements.md`, "The card's own power
+profiles"): level `high` caps the core clock at 2400 MHz and is lost when the card sleeps;
+COMPUTE is close to the default; **profile 4 (VR) on level `auto` is the best stock setting**
+(default -> VR: 149 rows better, 9 worse; 4 open rows against Windows, CUSTOM 13).
+**Owner (2026-12-04):** "Default is the baseline. Anything else compares to it."
+1. Baseline = level `auto` + profile 0, the card untouched. VR and every other shipped
+   setting is a comparison against it. `tools/drive.zig` now defaults to profile 0 (done).
+   Runs 41-56 were made under CUSTOM: the era 3 baseline (screen-on item 2) is made under
+   the default and its `change` column says so.
+   The four default sets of 2026-12-04 (`default1-4`, screen off) are the first baseline.
+Still proposed, waiting for the owner:
+2. `tools/drive.zig`: `runs` and `ab` take `--level`; the
+   card is kept awake for a whole set and a run fails when the memory clock under load does
+   not fit the level asked for; the 20 s wait of `profiles` must not let the card sleep.
+3. `src/meta.zig`: clocks under load, not only at idle, so a lost level shows in the run.
+4. Screen-on session: one more item, the three full sets (default, COMPUTE, VR) repeated
+   with the screen on before the numbers are used anywhere.
+- **Gate:** the screen-on repeat ranks the three the same way; `zig build test` passes;
+  the ceiling exceptions that name the custom profile are re-read against the VR set.
+
+### Survey: ask the devices first (2026-12-04, accepted by the owner; S-1 and S-2 done)
+**Owner (2026-12-04):** before testing, zstrata asks the devices what mode they are in, what
+modes are available, and all details and commands, and saves them. Why: on 2026-12-04 a
+level (`high`) and a profile (COMPUTE) did something other than their names say, and the
+only record of what the card offers was read by hand.
+The survey reads; since the poke (below) it also tries each setting once and puts it back.
+One line per setting: device, setting, value now, values offered, how it is set (the file or
+command), whether this account may set it, where the line was read from.
+- **S-1. The survey itself, Linux** (`src/survey.zig`, `zstrata survey [--out FILE]`).
+  CPU: model, cores, caches, frequency driver and its mode, governor and governors offered,
+  energy preference and the ones offered, boost, frequency limits, idle states, SMT. Memory:
+  size, huge-page modes. GPU: Vulkan device facts (today's `--device-info`), power level,
+  the whole profile table, every clock table (`pp_dpm_*`), feature list, power cap with its
+  range, PCIe link, sleep state, firmware version, outputs. Board and BIOS names, kernel and
+  its boot line. What cannot be read is written down as not readable, with the reason.
+  **Done when:** this machine's survey names the 8 profiles with their numbers, the 6 memory
+  clock steps, the governors and energy preferences offered; a test reads a made-up copy of
+  the files (a fixture folder, no real hardware) and gets the expected lines.
+  **Done 2026-12-04.** This machine (`../zstrata-findings/survey-linux.tsv`, outside the repo): 226 lines (card 137,
+  CPU 33, integrated GPU 27, board 13, memory 11, system 4). Two files answer a read with
+  an error (the card's fan control, the integrated GPU's sleep delay); they are kept as
+  "not readable" lines with the reason. Serial numbers and disk ids are left out.
+- **S-2. Every run keeps its survey.** `runs`, `ab` and `profiles` save one beside each set,
+  at the start and at the end; a `meta` row carries its hash; `gate`, `cmp` and `ceiling`
+  print the survey lines that differ between the two sides.
+  **Done when:** two sets under different profiles show exactly that difference, and a set
+  whose card lost its level (the 2026-12-04 case) shows it at the end.
+  **Done 2026-12-04**, checked on the real card: default against VR prints one line (the
+  profile); a set started on a lost `high` prints "the power level is not in force" at its
+  start and its end; the same setting gives the same `meta,survey` hash run after run. The
+  hash leaves out live readings (clocks, temperatures), so only facts and settings move it.
+  Files: `tools/surveys.zig`, beside each set as `TAG.survey-start.tsv` / `-end.tsv`.
+- **S-3. Dropped as written (owner, 2026-12-04):** "Survey should just be paperwork, no tests.
+  Testing is decided based on what we find it reports." So no tool picks its runs from the
+  survey (no `profiles --all-stock`). The survey is read by a person; what to test is then
+  decided and typed as before. The survey kept beside each set (S-2) stays: it is a record.
+  What the 2026-12-04 survey raises, each a decision for the owner, none started:
+  - seven power levels the card offers and no run has used (`low`, `manual`,
+    `profile_standard`, `profile_min_sclk`, `profile_min_mclk`, `profile_peak`,
+    `perf_determinism`);
+  - VR and COMPUTE have the same table lines and measured differently;
+  - profiles 1, 2, 3 and 7 have only the two short rounds of 2026-12-04, no full set.
+- **Poke, inside the survey (owner, 2026-12-04):** "We do need it to poke the settings lightly
+  to see if they actually exist, since this driver has settings that dont match the card", then
+  "after every setting it detects it should attempt to poke it. Then the final report can
+  report both what it finds and if what it finds responds."
+  `zstrata survey` now reads everything first, then tries every setting once: each value named
+  for it is written, the answer noted in a ninth column `responds`, and the setting put back.
+  It measures nothing. Reading comes first so the values shown are from before any write.
+  `--read-only` skips the poke; the copies kept beside a run set and the hash in each run are
+  made that way, because they record the settings the run saw. The hash leaves `responds` out.
+  It does not poke when run as root (a write to SMT or fan control is not a light touch).
+  **Done 2026-12-04**, `../zstrata-findings/survey-linux.tsv` (format 2, outside the repo), 93 settings:
+  power level: 8 taken, `perf_determinism` refused; power profile: 0-5 and 7 taken, 6 (CUSTOM)
+  refused as a bare number; 26 not allowed (need root); 63 not set by writing one value to a
+  file (the 58 features, boot options, masks); 2 not poked because their value could not be
+  read. Lists written from documentation are marked "documented, not reported by the device".
+- **S-4. Windows.** The same lines from what Windows offers (active power plan and the plans
+  offered, GPU facts through Vulkan). Written and tested at the next Windows session.
+Order with the power-setting proposal above: S-1 and S-2 first; they replace its item 3.
 
 ### 4. Library promises (2026-11-30; CI and zstrata-bench wait for the owner)
 **Done:** two modules, `zstrata` (Pool, simd, sort, mem) and `gpu` (the Vulkan layer; `gpu.vk`
@@ -260,14 +365,14 @@ the code it measures, so the owner decides when.
 - Still applied one project at a time, when that project is being worked on (as in "Later").
 
 ### 6. Parity, merge, page
-Ceiling check, then merge `linux-parity` to main and refresh the page and `docs/data/strata.csv`
+Ceiling check, then merge `linux-parity` to main and refresh the page and `../zstrata-findings/strata.csv`
 from era 3 runs. **Windows is out of S10 (owner, 2026-11-30: "dont worry about windows for
 now")**: no Windows reruns. The ceiling check keeps comparing against the existing Windows runs
 (23-26) and has to say clearly that they are from era 1.
 
 **Not in S10:** other-GPU portability, portable `tools/linux`, anything in `experiments.md`.
 
-**Decided (owner, 2026-11-30):** era log = `docs/data/eras.tsv`; step 3 comes before the merge;
+**Decided (owner, 2026-11-30):** era log = `../zstrata-findings/eras.tsv`; step 3 comes before the merge;
 no Windows work in S10. CI for Windows (step 4) still runs, since it needs no Windows machine.
 
 ## Later (not started)
@@ -275,7 +380,7 @@ no Windows work in S10. CI for Windows (step 4) still runs, since it needs no Wi
   each is being worked on
 - Apply the guide to real code: M9's training kernel (register spill), zarbor (which parts, if
   any, belong on the GPU)
-- Repeat on another day (4 same-day runs agree: docs/measurements.md, Repeatability)
+- Repeat on another day (4 same-day runs agree: ../zstrata-findings/measurements.md, Repeatability)
 - New experiments (speed and accuracy, hardware-specific): [`experiments.md`](experiments.md).
   Stopping point 2026-11-08 night: C1, C2, C3 and A1 done (09a927f, 0bbacce). Next: B1 + D1
   together (MLP layers on the matrix units, with their error against an fp64 reference). Open
