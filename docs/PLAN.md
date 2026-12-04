@@ -220,6 +220,19 @@ rows must then read `screens-on` 1 or more at start and end.
 6. Then steps 5 and 6.
 About 30 minutes of machine time without item 4.
 
+### Findings live outside the repository (owner, 2026-12-04; done)
+**Owner:** "Zstrata at its core is the machine to survey and measure. The findings are
+different." Plan and readme-type files stay; measurements, surveys and all earlier run data
+moved to `../zstrata-findings` (or `$ZSTRATA_FINDINGS`). One module names the folder,
+`tools/findings.zig`; every tool takes its paths from it. A checkout without the folder still
+builds and passes `zig build test` (the archive check then has nothing to check).
+The history was renewed the same day so no earlier commit carries findings: five commits,
+one for each version something depends on (tag `v0.1.0`; `main` = `v0.2.0` = `zig-0.17.1`;
+the commit zneuro and zarbor pin; the one zstrata-bench pins; today). Their library files
+are unchanged, so the package hashes are the same and only the commit ids in the dependants'
+`build.zig.zon` changed. The complete old history is kept as a bundle in the findings folder
+(`history/`). Paths in this file that start with `../zstrata-findings/` are in that folder.
+
 ### What zstrata does and does not do (owner, 2026-12-04; agreed)
 **Owner:** "At its fundamentals Zstrata is meant to map and detect what is available without
 tuning the computer hardware or drivers." Tuning and overclocking can raise specific areas,
