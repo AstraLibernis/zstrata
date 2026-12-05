@@ -82,16 +82,22 @@ n=1, 400-430 vs 245-314 at n=64. Kept 7085.
 ## S9 Close out the Surface / Iris Xe branch (open, 2026-12-05)
 What is still open or missing from S8, in order. Each item names how it is checked.
 
-1. **RAM latency after the GPU (open bug).** In a process that has used the Iris Xe, RAM
-   latency rises from 116 ns to 145-288 ns; a fresh process reads 116 ns. Ruled out: memory
-   pressure, a busy thread, system-wide load, the driver version (7085 and 7095 behave the
-   same). Next steps:
-   - a. Test the VBS/HVCI theory: turn off memory integrity (HVCI), reboot, do one full run on
-     AC + best performance, then turn it back on. **Lowers security; only with the owner's
-     OK, as a test, restored the same day.** If the rise goes away, the cause is the
-     hypervisor's mappings, not our code.
-   - b. If HVCI is not it: count page faults and TLB flushes per part (ETW or performance
-     counters) to see whether the driver's residency work matches the rise.
+1. **RAM latency after the GPU: found (2026-12-05), it was our checker.** The rise was in
+   the checkpoint's own RAM ring, a long-lived 512 MiB buffer left idle while the GPU ran,
+   and only on the first pass over it after GPU work: 144 ns, then 116.9 ns on a second pass
+   straight after (fresh process 116.3). Only 22 more page faults than at the start (130 vs
+   108), so not working-set trimming. CPU probes that allocate their own memory read normal
+   even after the whole gpu part (chase 1 GiB 120 ns, stream 21.6 / 53.9 GB/s, the same as a
+   process that never opened the GPU; `docs/data/after-gpu-20261205/`). Likeliest cause: the
+   ring's translation entries (page tables, and the hypervisor's under VBS) left the caches
+   during the gpu part, so the first pass walks them in RAM [DERIVED, not measured]. The
+   marker now reads the ring twice: `ram-latency-first` with `ram-first-faults`, then the
+   marker itself (21e8971).
+   - a. HVCI off test: no longer needed to explain the rise (it is a cold first pass, gone on
+     the second). Optional later, to see how much nested paging adds to a cold pass; only
+     with the owner's OK.
+   - b. Not done: confirm the translation-cache explanation (ETW TLB or page-walk counters,
+     or a ring on large pages if the privilege is available).
    - c. Reporting: done (2026-12-05). Each checkpoint also takes the markers in a fresh
      process (`zstrata --marks`, never opens the GPU; rows `cpu,check-fresh`), and those decide
      the `disturbed` flag: they show whether the machine changed speed. This process's markers
@@ -150,6 +156,74 @@ What is still open or missing from S8, in order. Each item names how it is check
 8. **AMD machine check, then merge.** The AMD desktop runs the tests and one full run on this
    branch (its measured width may differ from the 64 in docs/); if its numbers match main,
    merge `windows-iris-xe` into main.
+
+## S10 Measure the machine, not our tools (plan, 2026-12-05)
+**Owner:** "now that we know our tools were changing it": audit how zstrata and the tools
+around it disturb what they measure, and change zstrata so a run measures the machine. S9.1
+showed the pattern: every Surface run flagged itself because of zstrata's own checker, not
+the machine.
+
+### Audit: what our own tooling does to the numbers
+Severity is about this branch's numbers on the Surface (4 cores, 8 GB, CPU and GPU sharing
+memory and package power).
+
+| # | Source | Evidence | Effect |
+|---|---|---|---|
+| A1 | Checkpoint RAM ring: long-lived, idle between checkpoints | S9.1: first pass 144 ns after the gpu part, second 116.9 | every full run flagged disturbed. Fixed (21e8971) |
+| A2 | Cross part: CPU rows (`cpu-1`, `cpu-all`) timed right after GPU rows of the same size, no settle | `settle` comment: the CPU runs at 1.3-2.2 GHz while the Iris Xe is busy; the CPU rows do not wait for the GPU's clock and power to come down | not measured; likely low for long CPU rows (timeIt calibrates first), unknown for short ones. Could tilt crossover verdicts towards the GPU |
+| A3 | Fresh-process markers (`--marks`, added today) | each checkpoint allocates and frees another 512 MiB ring (ring build ~1-2 s) right before the next part starts | memory churn and the OS zeroing freed pages in the background during the next part's first probes; not measured |
+| A4 | Memory held for the whole run | check ring 512 MiB + Lab big buffers (host.bigAllocBytes = RAM/8, 512 MiB here) for the whole process | ~1.5-2 GB of 8 GB resident; the earlier fixed 1 GiB buffers made Windows trim the ring (S8). Lower now, still unmeasured |
+| A5 | Conditions read once, at the start | `system,setting` rows: no Intel graphics power plan (S9.5: 1.2-2.5x on short GPU work), no GPU driver version, nothing at the end | a run cannot show whether the GPU state or the power source changed during it |
+| A6 | Other processes are not measured | disturbance is only inferred from markers. Known sources here: zcanon's background compiler (`zig build check --watch`; 6 zig processes busy for minutes on its first build), Claude Code and its tool calls, Defender scanning a fresh binary (playbook), Windows Update | a busy neighbour shows up only if it happens to overlap a checkpoint |
+| A7 | Progress line on stderr for every row | `report.write` prints each row; to a console that is conhost rendering on one of 4 cores | small; not measured |
+| A8 | Repetition by hand | "medians of 4 full runs" are 4 separate runs; settings changed by hand between them | slow, and drifts (time of day, temperature, battery) land in between runs instead of being spread across them |
+| A9 | Code hygiene (zcanon) | 16 deprecated std uses (`indexOfScalar`, `@intFromFloat`, `allocPrint`, `std.builtin`); nothing blocking | none on numbers; breaks on a later Zig |
+
+Checked and fine: release builds run without the validation layer (`Options.validation` is
+Debug only); no implicit Vulkan layers are registered here; no WMI or spawned helpers while
+measuring (only the `--marks` child); CPU probes calibrate and take a median of `reps`.
+
+### The cleaner way (in order; each step is checked against the step before it)
+1. **One process per part.** `zstrata all` becomes a parent that measures nothing itself:
+   it runs `cpu`, `link`, `gpu` and `cross` each in a child process and joins their CSVs.
+   No part inherits another's memory, caches, GPU context or allocations (A1, A4). The
+   checkpoints move to the parent, between children; the parent holds no big buffers, so
+   the fresh-process markers become the only markers and `--marks` is how every checkpoint
+   is taken (A3: one ring per checkpoint, freed before the next part starts, then settle).
+   Check: CPU and GPU rows match today's runs within their spread
+   (`docs/data/strata-spread-*` method).
+2. **Cross: settle between devices, and measure how much it matters.** Before each CPU row
+   that follows GPU work, wait for the GPU to idle and the CPU clock to recover (bounded,
+   e.g. poll the 1-core clock until it is within 5% of the start, max 2 s), and write the
+   wait as a row. First an A/B with and without the settle on the Surface: if CPU rows do
+   not move, keep the code and say so (A2).
+3. **Settle on evidence, not a fixed 2 s.** Between parts, repeat the fresh markers until
+   they are within the tolerance of checkpoint 0 (max ~20 s), and write how long it took.
+   A run that cannot settle is flagged with the reason.
+4. **Measure the neighbours.** Per part, write the CPU time used by everything else:
+   system busy time (GetSystemTimes) minus this process tree's (GetProcessTimes), in
+   core-seconds, as `system,interference,<part>` rows, and flag a part where others used more
+   than ~5% of one core. Before starting, sample processes for 3 s and name any that use CPU
+   (e.g. "zig.exe 80%: zcanon background compiler"); `--wait-quiet` waits until they stop
+   (A6).
+5. **Record the conditions at the start and at the end.** Add the Intel graphics power plan
+   (AC/DC), the GPU driver version and date, and the battery state; write the whole set again
+   at the end and flag what changed (A5).
+6. **Repetition built in.** `zstrata all --repeat N` runs N rounds with the parts in
+   rotating order and writes the per-row median and spread with the `tools/spread.zig` code,
+   replacing "4 runs by hand" (A8).
+7. **Quiet output.** Progress to stderr only per probe, not per row, unless `--verbose` (A7).
+8. **Hygiene.** Replace the 16 deprecated std uses (zcanon R011), one commit, results
+   byte-equal on the CPU tests (A9).
+
+### Running it: the checklist (until step 4 does it automatically)
+- Charger in; power-mode slider and Intel graphics plan as recorded in
+  `surface-settings.md`.
+- Stop our own tools first: `zcanon daemon stop <zstrata>` (it exits by itself after 2 idle
+  minutes, but a Zig edit restarts it); no `zig build` running; Claude makes no tool calls
+  during a run (wait on the background job).
+- A freshly built binary: run it once (any short part) before the measured run, for
+  Defender's first scan.
 
 ## Later (not started)
 - Run the new rows on Linux (lds4, mem4, wait, batch, spawn-join-1mib, roundtrip splits have
