@@ -100,7 +100,8 @@ What is still open or missing from S8, in order. Each item names how it is check
    minimal shader that shows it on its own, and a report to Intel with it. zstrata already
    picks width 16 here and flags it with the `gpu,mlp-wrong` row; keep that row until a
    driver fixes it.
-4. **Tablet settings page (missing).** `docs/speed-playbook.md` covers code rules for the
+4. **Tablet settings page** — first version done: [`surface-settings.md`](surface-settings.md);
+   grows with item 5. `docs/speed-playbook.md` covers code rules for the
    AMD desktop only. Write `docs/surface-settings.md`: the settings that change measurements
    on this machine, each with the command to set it, the command to undo it and the run that
    measured it. Known so far: power-mode slider on best performance
