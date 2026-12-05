@@ -557,8 +557,19 @@ pub const Check = struct {
         const l1_ns = ns / @as(f64, @floatFromInt(n));
         try report.write(out, .{ .device = "cpu", .probe = "check", .variant = "l1-latency", .x = x, .value = l1_ns, .unit = "ns", .ns = ns });
 
-        n = 1024;
+        // RAM twice. The ring sits idle between checkpoints, and Windows may trim its pages
+        // from the working set meanwhile (during the gpu part it did); touching them again
+        // costs a soft fault each. The first pass is written as ram-latency-first with the
+        // faults it took; the second, on pages back in place, is the marker.
         ctx = .{ .ring = self.ram, .start = &self.ram_at };
+        const faults0 = host.pageFaults();
+        n = 1024;
+        ns = try measure(1, ChaseCtx, &ctx, chaseWork, &n, self.quick);
+        const faults1 = host.pageFaults();
+        try report.write(out, .{ .device = "cpu", .probe = "check", .variant = "ram-latency-first", .x = x, .value = ns / @as(f64, @floatFromInt(n)), .unit = "ns", .ns = ns });
+        if (faults0 != null and faults1 != null)
+            try report.write(out, .{ .device = "cpu", .probe = "check", .variant = "ram-first-faults", .x = x, .value = @floatFromInt(faults1.? -| faults0.?), .unit = "faults", .ns = 0 });
+        n = 1024;
         ns = try measure(1, ChaseCtx, &ctx, chaseWork, &n, self.quick);
         const ram_ns = ns / @as(f64, @floatFromInt(n));
         try report.write(out, .{ .device = "cpu", .probe = "check", .variant = "ram-latency", .x = x, .value = ram_ns, .unit = "ns", .ns = ns });

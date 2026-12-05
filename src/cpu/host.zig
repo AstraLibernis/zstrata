@@ -213,7 +213,38 @@ pub fn noThrottling() bool {
     return win.SetProcessInformation(std.os.windows.GetCurrentProcess(), win.process_power_throttling, &state, @sizeOf(win.PowerThrottlingState)) != 0;
 }
 
+/// Page faults this process has taken so far (soft and hard): on Windows PageFaultCount from
+/// K32GetProcessMemoryInfo, on Linux minflt + majflt. A fault on a page Windows trimmed from the
+/// working set costs microseconds, so a latency marker that faults is measuring the memory
+/// manager, not the memory path. Null when it cannot be read.
+pub fn pageFaults() ?u64 {
+    if (is_windows) {
+        var c: win.ProcessMemoryCounters = undefined;
+        c.cb = @sizeOf(win.ProcessMemoryCounters);
+        if (win.K32GetProcessMemoryInfo(std.os.windows.GetCurrentProcess(), &c, c.cb) == 0) return null;
+        return c.page_fault_count;
+    }
+    if (builtin.os.tag == .linux) {
+        const u = std.posix.getrusage(std.os.linux.rusage.SELF);
+        return @as(u64, @bitCast(@as(i64, u.minflt))) + @as(u64, @bitCast(@as(i64, u.majflt)));
+    }
+    return null;
+}
+
 const win = struct {
+    const ProcessMemoryCounters = extern struct {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set: usize,
+        working_set: usize,
+        quota_peak_paged_pool: usize,
+        quota_paged_pool: usize,
+        quota_peak_non_paged_pool: usize,
+        quota_non_paged_pool: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    };
+    extern "kernel32" fn K32GetProcessMemoryInfo(process: std.os.windows.HANDLE, counters: *ProcessMemoryCounters, size: u32) callconv(.winapi) c_int;
     const relation_processor_core: u32 = 0;
     const process_power_throttling: c_int = 4; // PROCESS_INFORMATION_CLASS.ProcessPowerThrottling
     const power_throttling_current_version: u32 = 1;
