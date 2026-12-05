@@ -114,9 +114,10 @@ What is still open or missing from S8, in order. Each item names how it is check
    preference 0, PCIe ASPM off and Game Mode off changed nothing; core parking is already off
    on AC. Still to do:
    - a. Hardware-accelerated GPU scheduling: needs a reboot, so it is run on its own.
-   - b. Re-check earlier conclusions measured with the graphics plan on Balanced: the 7085 vs
-     7095 driver comparison (S8) and the bimodal launch phase (C2). Repeat the driver
-     comparison with the plan on Maximum Performance before trusting either result.
+   - b. Driver comparison redone with the plan on Maximum Performance: 7095 = 7085 on cross nets
+     (129-134 / 169-171 / ~7450 us), so the S8 "7095 is slower" was the plan. 7095 installed
+     and pinned (owner's choice). The bimodal launch phase in C2 was on the AMD desktop, so this
+     Intel setting does not explain it; it stays open there.
    - c. One full run with the plan on Maximum Performance: does it change the RAM-after-GPU
      rise (item 1)?
    - d. Decide whether benchmarks set it themselves (with the power-mode slider) and record it

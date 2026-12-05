@@ -48,21 +48,28 @@ A run with no window is put on EcoQoS by Windows when on battery, which holds th
 zig build run -Doptimize=ReleaseFast -- all --no-throttle
 ```
 
-### 4. Keep the Surface GPU driver (101.7085)
-Microsoft's Surface build of the Intel driver, from Windows Update. Intel's generic 101.7095
-gave the same GPU throughput and the same bugs. It looked slower on small dispatches (cross nets
-gpu-kernel 187-198 vs 129-168 us at n=1, 400-430 vs 245-314 at n=64; `surface-run12-drv7095.csv`
-vs runs 9-11), but those runs had the Intel graphics power plan on Balanced, which by itself
-moves the same rows between those ranges (rule 5). So the driver comparison is not conclusive;
-7085 stays because 7095 showed no gain and 7085 is what Windows Update maintains. To compare
-drivers again, set rule 5 first. Windows Update will not replace the Surface build with Intel's:
-the Surface INF matches this device more exactly. Check the version:
+### 4. GPU driver: Intel's 101.7095 (owner's choice, 2026-12-05)
+Intel's legacy-branch driver for 11th-14th gen (Dec 4 2026, the newest for Iris Xe; Intel's
+101.9175 is for Arc and Core Ultra only). With rule 5 set it measures the same as Microsoft's
+Surface build 101.7085: cross nets gpu-kernel 129-134 / 169-171 / ~7450 us at n=1/64/4096 on
+both. The earlier "7095 is slower on small dispatches" (`surface-run12-drv7095.csv`) was the
+graphics power plan on Balanced, not the driver. Same Vulkan 1.4.323 and features; the wave-32
+miscompile is in both.
+
+Installed over the Surface build by hand (the Surface INF matches SUBSYS_00441414 and outranks
+Intel's), and kept there by a device-install restriction for this GPU only, so Windows Update
+cannot put 7085 back. Other devices still get driver updates.
 
 ```powershell
-(Get-CimInstance Win32_VideoController).DriverVersion   # expect 32.0.101.7085
+(Get-CimInstance Win32_VideoController).DriverVersion   # expect 32.0.101.7095
+# the block: HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceInstall\Restrictions
+#   DenyDeviceIDs=1, DenyDeviceIDsRetroactive=0,
+#   DenyDeviceIDs\1 = PCI\VEN_8086&DEV_9A49&SUBSYS_00441414&REV_01
+# to change drivers again: set DenyDeviceIDs=0, install, set it back to 1
 ```
 
-The 7095 installer is kept in `C:\Users\Tablet\Tools\IntelGfx7095` in case a later test needs it.
+Installer and extracted INF: `C:\Users\Tablet\Tools\IntelGfx7095`. The Surface build stays in
+the driver store (oem141.inf) for a rollback.
 
 ### 5. Intel graphics power plan on Maximum Performance
 A setting in the power plan that Intel's driver adds (subgroup "Intel(R) Graphics Settings").
@@ -88,7 +95,10 @@ powercfg /setacvalueindex scheme_current $g $p 2; powercfg /setactive scheme_cur
 powercfg /setacvalueindex scheme_current $g $p 1; powercfg /setactive scheme_current   # undo: Balanced
 ```
 
-AC value only; the battery value (`/setdcvalueindex`) stays Balanced. The Intel Graphics Command
+Set on this tablet since 2026-12-05 (owner's choice): AC = Maximum Performance, battery =
+Balanced, so it drops back by itself when the charger is pulled, like the power-mode slider
+(stored per power source: `ActiveOverlayAcPowerScheme` best performance,
+`ActiveOverlayDcPowerScheme` balanced). The Intel Graphics Command
 Center app (not installed here) sets the same value.
 
 ## Tried, no effect (2026-12-05)
@@ -123,7 +133,7 @@ between baselines alone).
 ## Known problems these settings do not fix
 
 - **RAM latency after GPU use:** in a process that has used the Iris Xe, RAM latency rises from
-  116 to 145-288 ns, on every setting and both driver versions tried (not yet with rule 5). A fresh process reads 116.
+  116 to 145-288 ns, on every setting and both driver versions tried (not yet with rule 5 in a full run). A fresh process reads 116.
   Full runs flag themselves disturbed because of it. Open, PLAN S9.1.
 - **Wave-32 miscompile:** Intel's compiler gets mlp reg-one W=256 wrong at subgroup width 32
   (7085 and 7095). zstrata picks width 16 here and reports it in a `gpu,mlp-wrong` row. Open,
