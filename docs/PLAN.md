@@ -108,10 +108,19 @@ What is still open or missing from S8, in order. Each item names how it is check
    (`powercfg /overlaysetactive ded574b5-45a0-4f42-8737-46345c09c238`, undo with the
    all-zero GUID); AC over battery; `--no-throttle` on battery; Surface driver 101.7085 over
    Intel's generic 101.7095. No overclocking or undervolting.
-5. **Settings not yet measured** (one run each against the best-performance baseline,
-   keep only what moves the numbers): hardware-accelerated GPU scheduling, Game Mode,
-   processor min/max state and core parking in the active power plan, PCIe link-state power
-   management, Intel Graphics Command Center power setting. Results go into item 4.
+5. **Settings, narrow test (2026-12-05).** Done for five, results in `surface-settings.md`:
+   the Intel graphics power plan on Maximum Performance removes a 2-speed GPU state (small and
+   medium dispatches 1.2-2.5x faster and steady, 12 of 12 runs); processor min 100%, energy
+   preference 0, PCIe ASPM off and Game Mode off changed nothing; core parking is already off
+   on AC. Still to do:
+   - a. Hardware-accelerated GPU scheduling: needs a reboot, so it is run on its own.
+   - b. Re-check earlier conclusions measured with the graphics plan on Balanced: the 7085 vs
+     7095 driver comparison (S8) and the bimodal launch phase (C2). Repeat the driver
+     comparison with the plan on Maximum Performance before trusting either result.
+   - c. One full run with the plan on Maximum Performance: does it change the RAM-after-GPU
+     rise (item 1)?
+   - d. Decide whether benchmarks set it themselves (with the power-mode slider) and record it
+     as a `system,setting` row, so a run says which GPU state it ran in.
 6. **Repeatability on the Surface.** Rules say medians of 4 full runs; the AC +
    best-performance set has 3 (runs 9-11). One more full run, then take the medians.
 7. **Surface data is not saved anywhere else.** `docs/data/` is never committed, so the
