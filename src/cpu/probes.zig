@@ -580,7 +580,7 @@ pub const Check = struct {
         const disturbed = worst > disturbed_tolerance;
         try report.write(out, .{ .device = "cpu", .probe = "check", .variant = "worst-move", .x = 0, .value = worst, .unit = "fraction", .ns = 0 });
         try report.write(out, .{ .device = "cpu", .probe = "check", .variant = "disturbed", .x = 0, .value = if (disturbed) 1 else 0, .unit = "flag", .ns = 0 });
-        if (disturbed) report.note("WARNING: this run looks disturbed: a marker moved {d:.0}% between checkpoints (tolerance {d:.0}%); something else was using the machine\n", .{ worst * 100, disturbed_tolerance * 100 });
+        if (disturbed) report.note("WARNING: this run looks disturbed: a marker moved {d:.0}% between checkpoints (tolerance {d:.0}%); the machine ran at a different speed (other work, or power management: see the system,setting rows)\n", .{ worst * 100, disturbed_tolerance * 100 });
         return disturbed;
     }
 };

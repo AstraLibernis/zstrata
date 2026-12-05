@@ -34,6 +34,15 @@ fn names(part: Part) []const []const u8 {
     };
 }
 
+/// Before a checkpoint: wait until the GPU has finished, then let the clocks come back. On a
+/// shared-power chip (Iris Xe on a Surface) the CPU runs at 1.3-2.2 GHz while the GPU is busy,
+/// so a checkpoint taken as the last GPU probe returns read L1 latency 75% high and FMA 37% low.
+fn settle(io: std.Io, ctx: ?gpu.Context) !void {
+    const c = ctx orelse return;
+    try c.vkd.deviceWaitIdle(c.device);
+    try io.sleep(.fromMilliseconds(2000), .awake);
+}
+
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const io = init.io;
@@ -154,6 +163,7 @@ pub fn main(init: std.process.Init) !void {
     var point: u32 = 0;
     for (parts.items) |part| {
         if (check) |*c| {
+            try settle(io, ctx);
             try c.take(gpa, out, point);
             point += 1;
         }
@@ -169,6 +179,7 @@ pub fn main(init: std.process.Init) !void {
         }
     }
     if (check) |*c| {
+        try settle(io, ctx);
         try c.take(gpa, out, point);
         _ = try c.finish(out);
     }

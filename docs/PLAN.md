@@ -66,6 +66,12 @@ between checkpoints (so a cpu-only run flags itself at 12-19%), one core 2.77 GH
 single-thread. Best performance, same battery: 132 ns steady, 4.1 GHz, 17 GB/s, worst move
 5.9% (clean). VBS/HVCI were on in both. The gpu-part drift has not been re-measured under best
 performance yet: earlier full runs were all Balanced on battery.
+On AC + best performance (2026-12-05): cpu and link clean (RAM 116 ns, 4.19 GHz, 21 GB/s 1T,
+54 GB/s all). The end checkpoint ran while the GPU was still busy (counters: 3D ~100%, CPU at
+55-90% of base), so L1 read +75% and FMA -37%; checkpoints now wait for the GPU to go idle and
+2 s more (main.settle), which cleans L1 and FMA. Still open: RAM latency in a process that has
+used the GPU, 116 -> 145-220 ns (a fresh process right after: 116). Candidate: VBS/HVCI with
+DMA remapping changing the hypervisor's mappings for memory the driver touched.
 To do: the AMD machine runs the tests and one full run on this
 branch (its measured width may differ from the 64 used for docs/).
 
