@@ -72,6 +72,12 @@ On AC + best performance (2026-12-05): cpu and link clean (RAM 116 ns, 4.19 GHz,
 2 s more (main.settle), which cleans L1 and FMA. Still open: RAM latency in a process that has
 used the GPU, 116 -> 145-220 ns (a fresh process right after: 116). Candidate: VBS/HVCI with
 DMA remapping changing the hypervisor's mappings for memory the driver touched.
+Driver test (2026-12-05): Intel's generic 101.7095 (Dec 4 2026, legacy 11th-14th gen branch,
+forced over the Surface build) vs Microsoft's Surface build 101.7085. Same Vulkan 1.4.323 and
+features; all tests pass; GPU alu/stream/chase/lds/mlp identical; the wave-32 mlp miscompile
+is still there; the RAM-after-GPU rise is the same (116 -> 207-288 ns), so it is not this
+driver version. Small dispatches got slower: cross nets gpu-kernel 187-198 us vs 129-168 at
+n=1, 400-430 vs 245-314 at n=64. Kept 7085.
 To do: the AMD machine runs the tests and one full run on this
 branch (its measured width may differ from the 64 used for docs/).
 
