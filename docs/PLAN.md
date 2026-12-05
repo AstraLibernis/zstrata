@@ -44,6 +44,18 @@ projects. New rows: hybrid fence wait, CPU cost of each wait, batching dispatche
 from shared memory (`lds4`) and from buffers (`mem4`), spawn with a 1 MiB stack. Results and
 how to apply them: `docs/speed-playbook.md`.
 
+## S8 Survey, then choose; Intel Xe (branch windows-iris-xe, 2026-12-04)
+**Owner:** apply the survey principle: no vendor assumed. `zstrata survey` lists every CPU and
+Vulkan device, what it reports and what it offers, and what zstrata picks there; every choice
+comes from those reports (device, big buffer, optional features), and the subgroup width is
+measured at the start of each run (`gpu,setting,wave-*` rows; `--wave N`, `--device N`). Run on
+a Surface Pro 7+ (Iris Xe, Intel Windows driver): no matrix units, widths 8/16/32 (measured
+choice 16), 1023 MiB storage range, 36-bit timestamps (wrap handled in timings and
+calibration), shared memory heap. Found: Intel's compiler gets mlp reg-one W=256 wrong at wave
+32 (now a `gpu,mlp-wrong` row, run exits 1); on battery, a windowless run is power-throttled to
+~1 GHz unless `--no-throttle`. To do: the AMD machine runs the tests and one full run on this
+branch (its measured width may differ from the 64 used for docs/).
+
 ## Later (not started)
 - Run the new rows on Linux (lds4, mem4, wait, batch, spawn-join-1mib, roundtrip splits have
   Windows numbers only)

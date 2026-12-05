@@ -170,7 +170,7 @@ fn probeMap(gpa: std.mem.Allocator, rig: *Rig, out: *std.Io.Writer) !void {
     const y = try gpa.alloc(f32, max);
     defer gpa.free(y);
     for (x, 0..) |*v, i| v.* = @floatFromInt(i % 1000);
-    var pipe = try lab.pipeline(&spv.saxpy, &.{ rig.input.handle, rig.output.handle }, 12, .{ .subgroup_size = 64 });
+    var pipe = try lab.pipeline(&spv.saxpy, &.{ rig.input.handle, rig.output.handle }, 12, .{ .subgroup_size = lab.wave });
     defer pipe.deinit(lab.ctx);
     const Push = extern struct { n: u32, a: f32, b: f32 };
 
@@ -297,7 +297,7 @@ fn probeTrees(gpa: std.mem.Allocator, rig: *Rig, out: *std.Io.Writer) !void {
     @memcpy(forest.leaf, host_leaf);
     const host_forest: Forest = .{ .feat = host_feat, .thr = host_thr, .leaf = host_leaf };
 
-    var pipe = try lab.pipeline(&spv.trees, &.{ rig.input.handle, fbuf.handle, tbuf.handle, lbuf.handle, rig.output.handle }, 8, .{ .subgroup_size = 64, .spec = &.{ tree_depth, features } });
+    var pipe = try lab.pipeline(&spv.trees, &.{ rig.input.handle, fbuf.handle, tbuf.handle, lbuf.handle, rig.output.handle }, 8, .{ .subgroup_size = lab.wave, .spec = &.{ tree_depth, features } });
     defer pipe.deinit(ctx);
     const Push = extern struct { rows: u32, trees: u32 };
 
@@ -396,7 +396,7 @@ fn probeChains(gpa: std.mem.Allocator, rig: *Rig, out: *std.Io.Writer, long: boo
     const max_chains: usize = if (long) 16 else xs[xs.len - 1] + 16;
     const y = try gpa.alloc(f32, max_chains);
     defer gpa.free(y);
-    var pipe = try lab.pipeline(&spv.chains, &.{rig.output.handle}, 8, .{ .subgroup_size = 64 });
+    var pipe = try lab.pipeline(&spv.chains, &.{rig.output.handle}, 8, .{ .subgroup_size = lab.wave });
     defer pipe.deinit(lab.ctx);
     const Push = extern struct { chains: u32, steps: u32 };
 
@@ -498,7 +498,7 @@ fn probeNets(gpa: std.mem.Allocator, rig: *Rig, out: *std.Io.Writer) !void {
     for (w) |*v| v.* = (rng.random().float(f32) * 2 - 1) / 16.0;
     const y = try gpa.alloc(f32, max);
     defer gpa.free(y);
-    var pipe = try lab.pipeline(gpu_probes.mlpRegCode(), &.{ rig.input.handle, rig.output.handle }, 8, .{ .subgroup_size = 64, .spec = &.{ net_w, 1 } });
+    var pipe = try lab.pipeline(gpu_probes.mlpRegCode(), &.{ rig.input.handle, rig.output.handle }, 8, .{ .subgroup_size = lab.wave, .spec = &.{ net_w, 1 } });
     defer pipe.deinit(lab.ctx);
     const Push = extern struct { iters: u32, layers: u32 };
 

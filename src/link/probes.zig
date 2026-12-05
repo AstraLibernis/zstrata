@@ -120,9 +120,9 @@ pub fn probeRoundtrip(gpa: std.mem.Allocator, lab: *Lab, out: *std.Io.Writer, qu
     const rounds: usize = if (quick) 5 else 200;
     var readback = try gpu.Buffer.init(ctx, 4, .{ .transfer_dst = true }, .{ .host_visible = true, .host_coherent = true }, .{ .host_cached = true });
     defer readback.deinit(ctx);
-    var pipe = try lab.pipeline(gpu_probes.fma32Code(), &.{lab.out.handle}, @sizeOf(gpu_probes.FmaPush), .{ .subgroup_size = 64, .spec = &.{ 1, 1 } });
+    var pipe = try lab.pipeline(gpu_probes.fma32Code(), &.{lab.out.handle}, @sizeOf(gpu_probes.FmaPush), .{ .subgroup_size = lab.wave, .spec = &.{ 1, 1 } });
     defer pipe.deinit(ctx);
-    const push: gpu_probes.FmaPush = .{ .iters = 1, .lanes = 64, .a = 1, .b = 1 };
+    const push: gpu_probes.FmaPush = .{ .iters = 1, .lanes = lab.wave, .a = 1, .b = 1 };
 
     const empty = try gpa.alloc(f64, rounds);
     defer gpa.free(empty);
@@ -182,10 +182,10 @@ pub fn probeRoundtrip(gpa: std.mem.Allocator, lab: *Lab, out: *std.Io.Writer, qu
 pub fn probeWait(gpa: std.mem.Allocator, lab: *Lab, out: *std.Io.Writer, quick: bool) !void {
     const ctx = lab.ctx;
     const rounds: usize = if (quick) 3 else 40;
-    var pipe = try lab.pipeline(gpu_probes.fma32Code(), &.{lab.out.handle}, @sizeOf(gpu_probes.FmaPush), .{ .subgroup_size = 64, .spec = &.{ 1, 1 } });
+    var pipe = try lab.pipeline(gpu_probes.fma32Code(), &.{lab.out.handle}, @sizeOf(gpu_probes.FmaPush), .{ .subgroup_size = lab.wave, .spec = &.{ 1, 1 } });
     defer pipe.deinit(ctx);
     // One workgroup of dependent FMAs: a few milliseconds on the GPU, nothing for the CPU to do.
-    const push: gpu_probes.FmaPush = .{ .iters = if (quick) 1 << 10 else 1 << 18, .lanes = 64, .a = 0.999, .b = 0.001 };
+    const push: gpu_probes.FmaPush = .{ .iters = if (quick) 1 << 10 else 1 << 18, .lanes = lab.wave, .a = 0.999, .b = 0.001 };
     var cmds = try gpu.Commands.init(ctx);
     defer cmds.deinit(ctx);
     try cmds.beginReusable(ctx);
@@ -222,9 +222,9 @@ pub fn probeWait(gpa: std.mem.Allocator, lab: *Lab, out: *std.Io.Writer, quick: 
 pub fn probeBatch(gpa: std.mem.Allocator, lab: *Lab, out: *std.Io.Writer, quick: bool) !void {
     const ctx = lab.ctx;
     const rounds: usize = if (quick) 2 else 20;
-    var pipe = try lab.pipeline(gpu_probes.fma32Code(), &.{lab.out.handle}, @sizeOf(gpu_probes.FmaPush), .{ .subgroup_size = 64, .spec = &.{ 1, 1 } });
+    var pipe = try lab.pipeline(gpu_probes.fma32Code(), &.{lab.out.handle}, @sizeOf(gpu_probes.FmaPush), .{ .subgroup_size = lab.wave, .spec = &.{ 1, 1 } });
     defer pipe.deinit(ctx);
-    const push: gpu_probes.FmaPush = .{ .iters = 1, .lanes = 64, .a = 1, .b = 1 };
+    const push: gpu_probes.FmaPush = .{ .iters = 1, .lanes = lab.wave, .a = 1, .b = 1 };
     const ks: []const u32 = if (quick) &.{ 1, 4 } else &.{ 1, 4, 16, 64, 256 };
     const one = try gpa.alloc(f64, rounds);
     defer gpa.free(one);
@@ -329,9 +329,9 @@ pub fn probePhases(gpa: std.mem.Allocator, lab: *Lab, out: *std.Io.Writer, quick
     if (!try phasesReady(gpa, lab, "phases")) return;
     const ctx = lab.ctx;
     const rounds: usize = if (quick) 5 else 200;
-    var pipe = try lab.pipeline(gpu_probes.fma32Code(), &.{lab.out.handle}, @sizeOf(gpu_probes.FmaPush), .{ .subgroup_size = 64, .spec = &.{ 1, 1 } });
+    var pipe = try lab.pipeline(gpu_probes.fma32Code(), &.{lab.out.handle}, @sizeOf(gpu_probes.FmaPush), .{ .subgroup_size = lab.wave, .spec = &.{ 1, 1 } });
     defer pipe.deinit(ctx);
-    const push: gpu_probes.FmaPush = .{ .iters = 1, .lanes = 64, .a = 1, .b = 1 };
+    const push: gpu_probes.FmaPush = .{ .iters = 1, .lanes = lab.wave, .a = 1, .b = 1 };
     const ps = try gpa.alloc(Phases, rounds);
     defer gpa.free(ps);
     const scratch = try gpa.alloc(f64, rounds);
@@ -347,9 +347,9 @@ pub fn probePhases(gpa: std.mem.Allocator, lab: *Lab, out: *std.Io.Writer, quick
 pub fn probeIdle(gpa: std.mem.Allocator, lab: *Lab, out: *std.Io.Writer, quick: bool) !void {
     if (!try phasesReady(gpa, lab, "idle")) return;
     const ctx = lab.ctx;
-    var pipe = try lab.pipeline(gpu_probes.fma32Code(), &.{lab.out.handle}, @sizeOf(gpu_probes.FmaPush), .{ .subgroup_size = 64, .spec = &.{ 1, 1 } });
+    var pipe = try lab.pipeline(gpu_probes.fma32Code(), &.{lab.out.handle}, @sizeOf(gpu_probes.FmaPush), .{ .subgroup_size = lab.wave, .spec = &.{ 1, 1 } });
     defer pipe.deinit(ctx);
-    const push: gpu_probes.FmaPush = .{ .iters = 1, .lanes = 64, .a = 1, .b = 1 };
+    const push: gpu_probes.FmaPush = .{ .iters = 1, .lanes = lab.wave, .a = 1, .b = 1 };
     const Gap = struct { ms: u32, rounds: usize };
     const gaps: []const Gap = if (quick)
         &.{ .{ .ms = 0, .rounds = 2 }, .{ .ms = 1, .rounds = 2 } }
@@ -405,9 +405,9 @@ test "link phases add up and sit on the CPU's clock" {
     if (!try gpu.Calibration.available(&ctx, std.testing.allocator)) return error.SkipZigTest;
     var lab = try Lab.init(&ctx, true);
     defer lab.deinit();
-    var pipe = try lab.pipeline(gpu_probes.fma32Code(), &.{lab.out.handle}, @sizeOf(gpu_probes.FmaPush), .{ .subgroup_size = 64, .spec = &.{ 1, 1 } });
+    var pipe = try lab.pipeline(gpu_probes.fma32Code(), &.{lab.out.handle}, @sizeOf(gpu_probes.FmaPush), .{ .subgroup_size = lab.wave, .spec = &.{ 1, 1 } });
     defer pipe.deinit(&ctx);
-    const push: gpu_probes.FmaPush = .{ .iters = 1, .lanes = 64, .a = 1, .b = 1 };
+    const push: gpu_probes.FmaPush = .{ .iters = 1, .lanes = lab.wave, .a = 1, .b = 1 };
     inline for (.{ .block, .spin }) |mode| {
         for (0..5) |_| {
             const p = try trip(&lab, &pipe, &push, mode);

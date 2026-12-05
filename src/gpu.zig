@@ -81,6 +81,39 @@ pub const Options = struct {
     /// Extra feature structs to enable, chained after the Vulkan 1.3 features
     /// (a vk.PhysicalDevice*Features struct; set its own p_next to chain more).
     device_features: ?*anyopaque = null,
+    /// Feature structs that belong to an optional extension. Each is chained only when its
+    /// extension is enabled, and only with the bits the driver reports: after `Context.init`
+    /// the struct holds what was actually turned on (a GPU without matrix units still opens).
+    optional_features: []const OptionalFeature = &.{},
+};
+
+/// A vk.PhysicalDevice*Features struct (s_type, p_next, then only Bool32 fields) tied to the
+/// optional extension that brings it.
+pub const OptionalFeature = struct {
+    extension: [*:0]const u8,
+    ptr: *anyopaque,
+    size: usize,
+
+    /// Offset of the first Bool32 in every features struct: s_type, padding, p_next.
+    const header = @offsetOf(vk.PhysicalDeviceVulkan12Features, "sampler_mirror_clamp_to_edge");
+
+    pub fn of(extension: [*:0]const u8, features: anytype) OptionalFeature {
+        const T = @TypeOf(features.*);
+        comptime std.debug.assert(@offsetOf(T, "p_next") + @sizeOf(?*anyopaque) == header);
+        comptime std.debug.assert((@sizeOf(T) - header) % @sizeOf(vk.Bool32) == 0);
+        return .{ .extension = extension, .ptr = features, .size = @sizeOf(T) };
+    }
+
+    fn bools(self: OptionalFeature) []vk.Bool32 {
+        const bytes: [*]u8 = @ptrCast(self.ptr);
+        const p: [*]vk.Bool32 = @ptrCast(@alignCast(bytes + header));
+        return p[0 .. (self.size - header) / @sizeOf(vk.Bool32)];
+    }
+
+    fn nextPtr(self: OptionalFeature) *?*anyopaque {
+        const bytes: [*]u8 = @ptrCast(self.ptr);
+        return @ptrCast(@alignCast(bytes + header - @sizeOf(?*anyopaque)));
+    }
 };
 
 pub const Context = struct {
@@ -91,16 +124,27 @@ pub const Context = struct {
     instance: vk.Instance,
     messenger: vk.DebugUtilsMessengerEXT,
     physical: vk.PhysicalDevice,
+    /// Position of `physical` in the loader's device list (`zstrata survey` numbers them).
+    device_index: usize,
     props: vk.PhysicalDeviceProperties,
     device: vk.Device,
     queue: vk.Queue,
     queue_family: u32,
     /// Bits a timestamp on the compute queue carries (64 on RDNA); fewer means it wraps.
     timestamp_bits: u32,
+    /// Subgroup widths this device can run a compute pipeline at (pinned with
+    /// `ComputePipeline.Extra.subgroup_size`): 32..64 on RDNA, 8..32 on Intel Xe.
+    subgroup_min: u32,
+    subgroup_max: u32,
     optional_on: [max_optional][*:0]const u8 = undefined,
     optional_len: usize = 0,
 
     pub const max_optional = 8;
+
+    /// Whether a compute pipeline may be pinned to `width` lanes per subgroup.
+    pub fn subgroupWidthOk(self: *const Context, width: u32) bool {
+        return width >= self.subgroup_min and width <= self.subgroup_max;
+    }
 
     /// Whether `name` was enabled on this device (required or optional).
     pub fn enabled(self: *const Context, name: [*:0]const u8) bool {
@@ -174,7 +218,8 @@ pub const Context = struct {
 
         const physicals = try vki.enumeratePhysicalDevicesAlloc(instance, gpa);
         defer gpa.free(physicals);
-        const physical = try pickDevice(vki, physicals, opts.device_index);
+        const device_index = try pickIndex(vki, physicals, opts.device_index);
+        const physical = physicals[device_index];
         const props = vki.getPhysicalDeviceProperties(physical);
 
         const family = try computeQueueFamily(gpa, vki, physical);
@@ -199,6 +244,39 @@ pub const Context = struct {
         defer gpa.free(dev_exts);
         @memcpy(dev_exts[0..opts.device_extensions.len], opts.device_extensions);
         @memcpy(dev_exts[opts.device_extensions.len..], optional_on[0..optional_len]);
+
+        // Optional feature structs: ask the driver which bits it has (one struct at a time, on a
+        // zeroed copy), keep only those, and chain the struct in front of the required ones.
+        // A struct whose extension is off, or with no bit left, is all false and stays out.
+        var chain: ?*anyopaque = opts.device_features;
+        for (opts.optional_features) |f| {
+            const want = f.bools();
+            const ext_on = for (optional_on[0..optional_len]) |n| {
+                if (std.mem.eql(u8, std.mem.span(n), std.mem.span(f.extension))) break true;
+            } else false;
+            if (ext_on) {
+                const copy = try gpa.alignedAlloc(u8, .of(u64), f.size);
+                defer gpa.free(copy);
+                @memcpy(copy, @as([*]const u8, @ptrCast(f.ptr))[0..f.size]);
+                const probe: OptionalFeature = .{ .extension = f.extension, .ptr = copy.ptr, .size = f.size };
+                probe.nextPtr().* = null;
+                @memset(probe.bools(), .false);
+                var f2: vk.PhysicalDeviceFeatures2 = .{ .p_next = copy.ptr, .features = .{} };
+                vki.getPhysicalDeviceFeatures2(physical, &f2);
+                for (want, probe.bools()) |*w, have| {
+                    if (have != .true) w.* = .false;
+                }
+            } else @memset(want, .false);
+            if (std.mem.indexOfScalar(vk.Bool32, want, .true) == null) continue;
+            f.nextPtr().* = chain;
+            chain = f.ptr;
+        }
+
+        // The subgroup widths a compute pipeline can be pinned to.
+        var v13p = std.mem.zeroInit(vk.PhysicalDeviceVulkan13Properties, .{});
+        var p2: vk.PhysicalDeviceProperties2 = .{ .p_next = &v13p, .properties = undefined };
+        vki.getPhysicalDeviceProperties2(physical, &p2);
+        const pinnable = v13p.required_subgroup_size_stages.compute;
         const priority = [_]f32{1.0};
         const queue_info = [_]vk.DeviceQueueCreateInfo{.{
             .queue_family_index = queue_family,
@@ -212,7 +290,7 @@ pub const Context = struct {
             .dynamic_rendering = .true, // draw without render-pass objects
             .subgroup_size_control = .true, // let a pipeline pin its subgroup width
             .compute_full_subgroups = .true,
-            .p_next = opts.device_features,
+            .p_next = chain,
         };
         const device = try vki.createDevice(physical, &.{
             .p_next = &features13,
@@ -232,11 +310,14 @@ pub const Context = struct {
             .instance = instance,
             .messenger = messenger,
             .physical = physical,
+            .device_index = device_index,
             .props = props,
             .device = device,
             .queue = vkd.getDeviceQueue(device, queue_family, 0),
             .queue_family = queue_family,
             .timestamp_bits = family.timestamp_bits,
+            .subgroup_min = if (pinnable) v13p.min_subgroup_size else v13p.max_subgroup_size,
+            .subgroup_max = v13p.max_subgroup_size,
             .optional_on = optional_on,
             .optional_len = optional_len,
         };
@@ -276,7 +357,8 @@ pub const Context = struct {
         try w.print("subgroups    {d}..{d} lanes, up to {d} per workgroup\n", .{ v13.min_subgroup_size, v13.max_subgroup_size, v13.max_compute_workgroup_subgroups });
         try w.print("workgroup    {d} invocations, size {d} x {d} x {d}, shared memory {d} KiB\n", .{ l.max_compute_work_group_invocations, l.max_compute_work_group_size[0], l.max_compute_work_group_size[1], l.max_compute_work_group_size[2], l.max_compute_shared_memory_size / 1024 });
         try w.print("buffers      storage range {d} MiB, max buffer {d} MiB, allocations up to {d}\n", .{ l.max_storage_buffer_range >> 20, v13.max_buffer_size >> 20, l.max_memory_allocation_count });
-        try w.print("push consts  {d} bytes; timestamp period {d} ns\n", .{ l.max_push_constants_size, l.timestamp_period });
+        try w.print("push consts  {d} bytes; timestamp period {d} ns, {d} valid bits\n", .{ l.max_push_constants_size, l.timestamp_period, self.timestamp_bits });
+        try w.print("pinned width {d}..{d} lanes\n", .{ self.subgroup_min, self.subgroup_max });
         const mem = self.vki.getPhysicalDeviceMemoryProperties(self.physical);
         for (mem.memory_heaps[0..mem.memory_heap_count], 0..) |h, i| {
             try w.print("heap {d}       {d} MiB{s}\n", .{ i, h.size >> 20, if (h.flags.device_local) " device-local" else "" });
@@ -866,9 +948,19 @@ pub const Timestamps = struct {
         var ticks: [2]u64 = undefined;
         _ = try ctx.vkd.getQueryPoolResults(ctx.device, self.pool, from, 1, @sizeOf(u64), &ticks[0], @sizeOf(u64), .{ .@"64" = true, .wait = true });
         _ = try ctx.vkd.getQueryPoolResults(ctx.device, self.pool, to, 1, @sizeOf(u64), &ticks[1], @sizeOf(u64), .{ .@"64" = true, .wait = true });
-        return @as(f64, @floatFromInt(ticks[1] -% ticks[0])) * self.period_ns;
+        return @as(f64, @floatFromInt(tickDelta(ctx.timestamp_bits, ticks[0], ticks[1]))) * self.period_ns;
     }
 };
+
+/// `to - from` in ticks of a counter with `bits` valid bits (64 on RDNA, fewer on Intel, where
+/// it wraps), signed so a tick taken earlier comes out negative. Exact while the two are less
+/// than half the wrap period apart.
+pub fn tickDelta(bits: u32, from: u64, to: u64) i64 {
+    const d = to -% from;
+    if (bits >= 64) return @bitCast(d);
+    const shift: u6 = @intCast(64 - bits);
+    return @as(i64, @bitCast(d << shift)) >> shift;
+}
 
 /// A GPU tick and the CPU clock (`host.nowNs`) read together by the driver
 /// (VK_KHR_calibrated_timestamps), so GPU timestamps can be placed on the CPU's timeline. The
@@ -879,6 +971,8 @@ pub const Calibration = struct {
     /// The driver's bound on how far apart the two reads were, in ns.
     deviation_ns: u64,
     period_ns: f64,
+    /// Valid bits of the GPU tick counter (Context.timestamp_bits).
+    bits: u32 = 64,
 
     pub const extension = vk.device_extensions.khr_calibrated_timestamps.name;
     /// The CPU clock `host.nowNs` reads: QueryPerformanceCounter on Windows, CLOCK_MONOTONIC on
@@ -886,9 +980,12 @@ pub const Calibration = struct {
     const cpu_domain: vk.TimeDomainKHR = if (builtin.os.tag == .windows) .query_performance_counter_khr else .clock_monotonic_khr;
 
     /// Whether this device can calibrate against `host.nowNs`: the extension is on, both
-    /// domains are offered, and timestamps do not wrap.
+    /// domains are offered, and the tick counter wraps no sooner than every two minutes
+    /// (`cpuNsOf` places ticks up to half of that from the calibration; the longest span
+    /// measured is the idle probe's 1 s sleep).
     pub fn available(ctx: *const Context, gpa: std.mem.Allocator) !bool {
-        if (!ctx.enabled(extension) or ctx.timestamp_bits < 64) return false;
+        if (!ctx.enabled(extension) or ctx.timestamp_bits < 32) return false;
+        if (wrapSeconds(ctx.timestamp_bits, ctx.props.limits.timestamp_period) < min_wrap_s) return false;
         var count: u32 = 0;
         _ = try ctx.vki.getPhysicalDeviceCalibrateableTimeDomainsKHR(ctx.physical, &count, null);
         const domains = try gpa.alloc(vk.TimeDomainKHR, count);
@@ -907,15 +1004,15 @@ pub const Calibration = struct {
         const infos = [_]vk.CalibratedTimestampInfoKHR{ .{ .time_domain = .device_khr }, .{ .time_domain = cpu_domain } };
         var stamps: [2]u64 = undefined;
         const deviation = try ctx.vkd.getCalibratedTimestampsKHR(ctx.device, &infos, &stamps);
-        return .{ .gpu_ticks = stamps[0], .cpu_ns = host.cpuDomainNs(stamps[1]), .deviation_ns = deviation, .period_ns = ctx.props.limits.timestamp_period };
+        return .{ .gpu_ticks = stamps[0], .cpu_ns = host.cpuDomainNs(stamps[1]), .deviation_ns = deviation, .period_ns = ctx.props.limits.timestamp_period, .bits = ctx.timestamp_bits };
     }
 
     /// GPU tick `t` on the CPU clock, in ns relative to CPU time `base` (so the f64 keeps
     /// sub-ns precision; absolute ns since boot would lose it after a few months).
     pub fn cpuNsOf(self: Calibration, t: u64, base: u64) f64 {
-        // Signed: a tick taken before the calibration is behind it. Wrapping subtraction is
-        // exact because `available` requires 64-bit timestamps.
-        const dt: i64 = @bitCast(t -% self.gpu_ticks);
+        // Signed: a tick taken before the calibration is behind it. Exact across a wrap of a
+        // narrower counter while the two are within half the wrap period (`available`).
+        const dt = tickDelta(self.bits, self.gpu_ticks, t);
         const from_base: i64 = @bitCast(self.cpu_ns -% base);
         return @as(f64, @floatFromInt(from_base)) + @as(f64, @floatFromInt(dt)) * self.period_ns;
     }
@@ -930,17 +1027,83 @@ fn hasLayer(gpa: std.mem.Allocator, vkb: vk.BaseWrapper, name: [*:0]const u8) !b
     return false;
 }
 
-fn pickDevice(vki: vk.InstanceWrapper, physicals: []const vk.PhysicalDevice, index: ?usize) !vk.PhysicalDevice {
+/// Which device to open: the one asked for (`--device N`, numbered as `zstrata survey` lists
+/// them), else the first discrete GPU, else the first integrated one, else the first device
+/// (a software rasteriser such as llvmpipe last of all).
+pub fn pickIndex(vki: vk.InstanceWrapper, physicals: []const vk.PhysicalDevice, index: ?usize) !usize {
     if (physicals.len == 0) return error.NoVulkanDevice;
     if (index) |i| {
         if (i >= physicals.len) return error.DeviceIndexOutOfRange;
-        return physicals[i];
+        return i;
     }
-    for (physicals) |p| {
-        if (vki.getPhysicalDeviceProperties(p).device_type == .discrete_gpu) return p;
+    for ([_]vk.PhysicalDeviceType{ .discrete_gpu, .integrated_gpu, .virtual_gpu }) |want| {
+        for (physicals, 0..) |p, i| {
+            if (vki.getPhysicalDeviceProperties(p).device_type == want) return i;
+        }
     }
-    return physicals[0];
+    return 0;
 }
+
+/// Why `pickIndex` chose what it chose, for the survey.
+pub fn pickReason(vki: vk.InstanceWrapper, physicals: []const vk.PhysicalDevice, index: ?usize) []const u8 {
+    if (index != null) return "asked for with --device";
+    const i = pickIndex(vki, physicals, null) catch return "none";
+    return switch (vki.getPhysicalDeviceProperties(physicals[i]).device_type) {
+        .discrete_gpu => "the first discrete GPU",
+        .integrated_gpu => "no discrete GPU; the first integrated one",
+        .virtual_gpu => "no physical GPU; the first virtual one",
+        else => "no GPU; the first device",
+    };
+}
+
+/// The loader and an instance with no layers and no device: enough to list every device and
+/// read what it reports (`zstrata survey`), even one that zstrata could not open.
+pub const BareInstance = struct {
+    lib: Loader,
+    vki: vk.InstanceWrapper,
+    instance: vk.Instance,
+
+    pub fn init() !BareInstance {
+        var lib = try Loader.open();
+        errdefer lib.close();
+        const get_proc = lib.lookup(vk.PfnGetInstanceProcAddr, "vkGetInstanceProcAddr") orelse
+            return error.NoGetInstanceProcAddr;
+        const vkb = vk.BaseWrapper.load(get_proc);
+        const instance = try vkb.createInstance(&.{
+            .p_application_info = &.{
+                .p_application_name = "zstrata",
+                .application_version = 0,
+                .engine_version = 0,
+                .api_version = vk.API_VERSION_1_3.toU32(),
+            },
+        }, null);
+        return .{ .lib = lib, .vki = vk.InstanceWrapper.load(instance, get_proc), .instance = instance };
+    }
+
+    pub fn deinit(self: *BareInstance) void {
+        self.vki.destroyInstance(self.instance, null);
+        self.lib.close();
+        self.* = undefined;
+    }
+};
+
+/// The largest buffer a probe binds whole as one storage buffer: 1 GiB, or the largest power
+/// of two the device's storage range allows where that is less (Intel Xe: 1023 MiB -> 512).
+pub fn bigBufferBytes(max_storage_range: u64) u64 {
+    const big: u64 = 1 << 30;
+    if (max_storage_range >= big) return big;
+    return std.math.floorPowerOfTwo(u64, max_storage_range);
+}
+
+/// Seconds until a GPU tick counter with `bits` valid bits and `period_ns` per tick wraps.
+pub fn wrapSeconds(bits: u32, period_ns: f64) f64 {
+    if (bits >= 64) return std.math.inf(f64);
+    return std.math.ldexp(period_ns, @intCast(bits)) / 1e9;
+}
+
+/// Calibration needs the counter to wrap no sooner than every two minutes (see
+/// `Calibration.available`).
+pub const min_wrap_s = 120.0;
 
 const Family = struct { index: u32, timestamp_bits: u32 };
 
@@ -981,4 +1144,15 @@ test "opens the GPU with validation on and no validation messages" {
     defer ctx.deinit();
     try std.testing.expect(ctx.messenger != .null);
     try std.testing.expectEqual(@as(u32, 0), validation_messages.load(.monotonic));
+}
+
+test "gpu tickDelta is exact across a wrap of a narrow counter" {
+    try std.testing.expectEqual(@as(i64, 5), tickDelta(64, 10, 15));
+    try std.testing.expectEqual(@as(i64, -5), tickDelta(64, 15, 10));
+    // 36-bit counter: from just below the wrap to just past it, and back.
+    const top: u64 = (1 << 36) - 3;
+    try std.testing.expectEqual(@as(i64, 5), tickDelta(36, top, 2));
+    try std.testing.expectEqual(@as(i64, -5), tickDelta(36, 2, top));
+    // A calibration read with high bits set (some drivers do not mask it) still lines up.
+    try std.testing.expectEqual(@as(i64, 7), tickDelta(36, (0xABC << 36) | 100, 107));
 }

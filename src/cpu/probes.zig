@@ -608,6 +608,11 @@ fn cores() u32 {
     return if (core_count != 0) core_count else cpus;
 }
 
+/// Physical cores, for the survey.
+pub fn coreCount() u32 {
+    return cores();
+}
+
 pub const all = [_][]const u8{ "clock", "alu", "chase", "stream", "branch", "sync", "alloc" };
 
 pub fn run(gpa: std.mem.Allocator, out: *std.Io.Writer, name: []const u8, quick: bool) !bool {

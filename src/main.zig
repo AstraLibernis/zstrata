@@ -19,6 +19,7 @@ const host = @import("cpu/host.zig");
 const gpu_probes = @import("gpu/probes.zig");
 const link_probes = @import("link/probes.zig");
 const cross_probes = @import("cross/probes.zig");
+const survey = @import("survey.zig");
 
 pub const Part = enum { cpu, link, gpu, cross, all };
 
@@ -44,6 +45,9 @@ pub fn main(init: std.process.Init) !void {
     var device_info = false;
     var no_check = false;
     var no_throttle = false;
+    var do_survey = false;
+    var device_index: ?usize = null;
+    var wave: ?u32 = null;
     var i: usize = 1;
     while (i < argv.len) : (i += 1) {
         const a = argv[i];
@@ -61,12 +65,26 @@ pub fn main(init: std.process.Init) !void {
             no_check = true;
         } else if (std.mem.eql(u8, a, "--no-throttle")) {
             no_throttle = true;
+        } else if (std.mem.eql(u8, a, "survey")) {
+            do_survey = true;
+        } else if (std.mem.eql(u8, a, "--device") and i + 1 < argv.len) {
+            i += 1;
+            device_index = std.fmt.parseInt(usize, argv[i], 10) catch {
+                std.log.err("--device takes a number from `zstrata survey`, not {s}", .{argv[i]});
+                std.process.exit(2);
+            };
+        } else if (std.mem.eql(u8, a, "--wave") and i + 1 < argv.len) {
+            i += 1;
+            wave = std.fmt.parseInt(u32, argv[i], 10) catch {
+                std.log.err("--wave takes a subgroup width in lanes, not {s}", .{argv[i]});
+                std.process.exit(2);
+            };
         } else if (std.meta.stringToEnum(Part, a)) |p| {
             if (p == .all) {
                 try parts.appendSlice(arena, &.{ .cpu, .link, .gpu, .cross });
             } else try parts.append(arena, p);
         } else {
-            std.log.err("unknown argument: {s} (parts: cpu link gpu cross all; --only a,b; --no-check; --no-throttle; --list-stats; --device-info)", .{a});
+            std.log.err("unknown argument: {s} (parts: cpu link gpu cross all; survey; --only a,b; --device N; --wave N; --no-check; --no-throttle; --list-stats; --device-info)", .{a});
             std.process.exit(2);
         }
     }
@@ -79,13 +97,22 @@ pub fn main(init: std.process.Init) !void {
     const out = &stdout.interface;
     cpu_probes.initTopology(io);
 
+    // What every piece of hardware reports and offers, and what zstrata would choose on it.
+    // Opens no device, so it also covers GPUs that cannot be opened.
+    if (do_survey) {
+        try survey.run(gpa, out, device_index);
+        return out.flush();
+    }
+
     // Open the GPU only when a part needs it, so the CPU map still runs on a machine whose
     // Vulkan driver is missing or broken.
     const needs_gpu = list_stats or device_info or for (parts.items) |p| {
         if (p != .cpu) break true;
     } else false;
     var feats: gpu_probes.Features = .{};
-    var ctx: ?gpu.Context = if (needs_gpu) try gpu.Context.init(gpa, feats.options(quick)) else null;
+    var opts = feats.options(quick);
+    opts.device_index = device_index;
+    var ctx: ?gpu.Context = if (needs_gpu) try gpu.Context.init(gpa, opts) else null;
     defer if (ctx) |*c| c.deinit();
     const device = if (ctx) |*c| c.deviceName() else "not opened (cpu only)";
     report.note("gpu: {s}; cpu threads: {d}\n", .{ device, cpu_probes.cpuCount() });
@@ -106,6 +133,14 @@ pub fn main(init: std.process.Init) !void {
         if (!ok) report.note("--no-throttle: not available here (Windows only) or the call failed\n", .{});
         try report.write(out, .{ .device = "cpu", .probe = "setting", .variant = "no-throttle", .x = 0, .value = if (ok) 1 else 0, .unit = "flag", .ns = 0 });
     }
+    // The subgroup width every GPU probe pins: measured among the device's widths unless asked.
+    if (lab) |*l| l.chooseWave(out, wave) catch |err| switch (err) {
+        error.WaveNotAllowed => {
+            std.log.err("--wave {d}: this device pins {d}..{d} lanes (see `zstrata survey`)", .{ wave.?, ctx.?.subgroup_min, ctx.?.subgroup_max });
+            std.process.exit(2);
+        },
+        else => return err,
+    };
     // Disturbance check on full runs: markers before each part and at the end (`cpu,check`
     // rows). Spot checks with --only skip it; they are not meant to be kept.
     var check: ?cpu_probes.Check = if (only == null and !no_check) try cpu_probes.Check.init(gpa, quick) else null;
@@ -132,6 +167,12 @@ pub fn main(init: std.process.Init) !void {
         _ = try c.finish(out);
     }
 
+    try out.flush(); // a run with no rows still writes the header
+    const wrong = gpu_probes.wrong_results.load(.monotonic);
+    if (wrong != 0) {
+        std.log.err("{d} GPU result(s) disagreed with the CPU (rows `gpu,mlp-wrong`)", .{wrong});
+        std.process.exit(1);
+    }
     const seen = gpu.validation_messages.load(.monotonic);
     if (seen != 0) {
         std.log.err("{d} validation message(s)", .{seen});

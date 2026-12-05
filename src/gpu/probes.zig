@@ -52,38 +52,68 @@ pub const Features = struct {
     f8: vk.PhysicalDeviceShaderFloat8FeaturesEXT = .{ .shader_float_8 = .true, .shader_float_8_cooperative_matrix = .true },
     v12: vk.PhysicalDeviceVulkan12Features = .{ .shader_float_16 = .true, .shader_int_8 = .true, .vulkan_memory_model = .true },
 
-    /// Chain the structs together; `self` must not move afterwards.
+    optional: [4]gpu.OptionalFeature = undefined,
+
+    pub const exec_ext = vk.device_extensions.khr_pipeline_executable_properties.name;
+    pub const coop_ext = vk.device_extensions.khr_cooperative_matrix.name;
+    pub const bf16_ext = vk.device_extensions.khr_shader_bfloat_16.name;
+    pub const f8_ext = vk.device_extensions.ext_shader_float_8.name;
+
+    /// Chain the structs together; `self` must not move afterwards. Only fp16/int8 arithmetic
+    /// is required. Compile statistics, matrix units, bf16 and fp8 come on where the driver
+    /// has them (AMD: all of them; Intel Xe-LP: none), and the probes that need one skip
+    /// themselves otherwise.
     pub fn options(self: *Features, validation: bool) gpu.Options {
-        self.exec.p_next = &self.coop;
-        self.coop.p_next = &self.bf16;
-        self.bf16.p_next = &self.f8;
-        self.f8.p_next = &self.v12;
+        self.optional = .{
+            .of(exec_ext, &self.exec),
+            .of(coop_ext, &self.coop),
+            .of(bf16_ext, &self.bf16),
+            .of(f8_ext, &self.f8),
+        };
         return .{
             .validation = validation,
-            .device_extensions = &.{
-                vk.device_extensions.khr_pipeline_executable_properties.name,
-                vk.device_extensions.khr_cooperative_matrix.name,
-                vk.device_extensions.khr_shader_bfloat_16.name,
-                vk.device_extensions.ext_shader_float_8.name,
-            },
-            // The link's phase split needs it; without it those probes skip themselves.
-            .optional_extensions = &.{gpu.Calibration.extension},
-            .device_features = &self.exec,
+            // The link's phase split needs calibration; without it those probes skip themselves.
+            .optional_extensions = &.{ gpu.Calibration.extension, exec_ext, coop_ext, bf16_ext, f8_ext },
+            .optional_features = &self.optional,
+            .device_features = &self.v12,
         };
     }
 };
 
+/// The width a Lab starts with, before `Lab.chooseWave`: the widest of 64, 32, 16, 8 the device
+/// allows. Only a starting point (tests and tools that skip the choice): on Intel Xe the widest,
+/// 32, runs fp32 at less than half the rate of 16.
+pub fn defaultWave(ctx: *const gpu.Context) u32 {
+    var buf: [4]u32 = undefined;
+    const ws = waves(ctx, &buf);
+    return if (ws.len > 0) ws[0] else ctx.subgroup_max;
+}
+
+/// Widths for the probes that compare them: every one of 64, 32, 16, 8 the device allows
+/// (RDNA: 64, 32, as before; Intel Xe: 32, 16, 8).
+pub fn waves(ctx: *const gpu.Context, buf: *[4]u32) []u32 {
+    var n: usize = 0;
+    for ([_]u32{ 64, 32, 16, 8 }) |w| {
+        if (!ctx.subgroupWidthOk(w)) continue;
+        buf[n] = w;
+        n += 1;
+    }
+    return buf[0..n];
+}
+
 /// The driver's compile statistics for one pipeline (see report.Stats).
-/// Compile statistics under RADV's names, else AMD's Windows driver's (`gpu --list-stats` prints
-/// what a driver reports). AMD's has no spill, occupancy, VOPD or SMEM counts: those stay empty.
+/// Compile statistics under RADV's names, else AMD's Windows driver's, else Intel's Windows
+/// driver's (`gpu --list-stats` prints what a driver reports). AMD's has no spill, occupancy, VOPD
+/// or SMEM counts; Intel's has only scratch and shared memory: the rest stay empty.
 pub fn statsOf(ctx: *const gpu.Context, pipe: *const gpu.ComputePipeline) !report.Stats {
+    if (!ctx.enabled(Features.exec_ext)) return .{}; // no compile statistics (Intel's Windows driver)
     return .{
         .vgprs = try stat(ctx, pipe, &.{ "VGPRs", "numUsedVgprs" }),
         .sgprs = try stat(ctx, pipe, &.{ "SGPRs", "numUsedSgprs" }),
         .spilled_vgprs = try stat(ctx, pipe, &.{"Spilled VGPRs"}),
-        .scratch = try stat(ctx, pipe, &.{ "Scratch size", "scratchMemUsageInBytes" }),
+        .scratch = try stat(ctx, pipe, &.{ "Scratch size", "scratchMemUsageInBytes", "Scratch Memory Size" }),
         // Both are what is allocated per workgroup (RADV rounds up the same way).
-        .lds = try stat(ctx, pipe, &.{ "LDS size", "ldsSizePerLocalWorkGroup" }),
+        .lds = try stat(ctx, pipe, &.{ "LDS size", "ldsSizePerLocalWorkGroup", "Workgroup Memory Size" }),
         .waves = try stat(ctx, pipe, &.{"Subgroups per SIMD"}),
         .vopd = try stat(ctx, pipe, &.{"VOPD"}),
         .smem = try stat(ctx, pipe, &.{"SMEM"}),
@@ -105,6 +135,8 @@ pub const Lab = struct {
     out: gpu.Buffer,
     big: gpu.Buffer,
     quick: bool,
+    /// Subgroup width every probe pins (defaultWave): 64 on RDNA, 32 on Intel Xe.
+    wave: u32,
 
     const out_bytes = 64 << 20;
     const big_bytes = 1 << 30;
@@ -120,9 +152,50 @@ pub const Lab = struct {
         const usage: vk.BufferUsageFlags = .{ .storage_buffer = true, .transfer_dst = true, .transfer_src = true };
         var out = try gpu.Buffer.init(ctx, out_bytes, usage, .{ .device_local = true }, .{});
         errdefer out.deinit(ctx);
-        var big = try gpu.Buffer.init(ctx, if (quick) 64 << 20 else big_bytes, usage, .{ .device_local = true }, .{});
+        var big = try gpu.Buffer.init(ctx, bigSize(ctx, quick), usage, .{ .device_local = true }, .{});
         errdefer big.deinit(ctx);
-        return .{ .ctx = ctx, .cmds = cmds, .stamps = stamps, .out = out, .big = big, .quick = quick };
+        return .{ .ctx = ctx, .cmds = cmds, .stamps = stamps, .out = out, .big = big, .quick = quick, .wave = defaultWave(ctx) };
+    }
+
+    /// 1 GiB, or the largest power of two a storage binding may span where that is less (the
+    /// buffer is bound whole; Intel Xe allows 1023 MiB, so 512 MiB there).
+    fn bigSize(ctx: *const gpu.Context, quick: bool) u64 {
+        if (quick) return 64 << 20;
+        return gpu.bigBufferBytes(ctx.props.limits.max_storage_buffer_range);
+    }
+
+    /// Pick the subgroup width every probe pins: `want` if given (`--wave N`; it must be one the
+    /// device allows), else the one of the device's widths (`waves`) that runs fp32 multiply-adds
+    /// fastest, by the alu probe's kernel at 16 and 32 values per lane. The trials and the choice
+    /// go into the CSV as `gpu,setting` rows, so every run says which width it measured at.
+    pub fn chooseWave(self: *Lab, out: *std.Io.Writer, want: ?u32) !void {
+        if (want) |w| {
+            if (!self.ctx.subgroupWidthOk(w)) return error.WaveNotAllowed;
+            self.wave = w;
+            try report.write(out, .{ .device = "gpu", .probe = "setting", .variant = "wave-asked", .x = @floatFromInt(w), .value = @floatFromInt(w), .unit = "lanes", .ns = 0 });
+            return;
+        }
+        var buf: [4]u32 = undefined;
+        const ws = waves(self.ctx, &buf);
+        // Two rounds, the second in reverse order, keeping each width's best: a GPU that is
+        // still raising its clock would otherwise favour whichever width came last.
+        var rates: [4]f64 = @splat(0);
+        for (0..2) |round| for (0..ws.len) |n| {
+            const i = if (round == 0) n else ws.len - 1 - n;
+            for ([_]u32{ 16, 24, 32 }) |k| rates[i] = @max(rates[i], (try fmaRate(self, false, ws[i], k, 1, ws[i])).tflops);
+        };
+        var best: u32 = self.wave;
+        var best_rate: f64 = 0;
+        for (ws, rates[0..ws.len]) |w, rate| {
+            try report.write(out, .{ .device = "gpu", .probe = "setting", .variant = "wave-trial-fp32", .x = @floatFromInt(w), .value = rate, .unit = "TFLOP/s", .ns = 0 });
+            if (rate > best_rate) {
+                best_rate = rate;
+                best = w;
+            }
+        }
+        self.wave = best;
+        report.note("subgroup width: {d} lanes (fastest fp32 of the widths this device pins; --wave N to choose)\n", .{best});
+        try report.write(out, .{ .device = "gpu", .probe = "setting", .variant = "wave-chosen", .x = @floatFromInt(best), .value = @floatFromInt(best), .unit = "lanes", .ns = 0 });
     }
 
     pub fn deinit(self: *Lab) void {
@@ -134,7 +207,7 @@ pub const Lab = struct {
     }
 
     pub fn bigBytes(self: *const Lab) u64 {
-        return if (self.quick) 64 << 20 else big_bytes;
+        return self.big.size;
     }
 
     /// GPU time of one dispatch, in its own submit.
@@ -176,7 +249,7 @@ pub const Lab = struct {
     pub fn pipeline(self: *const Lab, code: []align(4) const u8, buffers: []const vk.Buffer, push_size: u32, extra: gpu.ComputePipeline.Extra) !gpu.ComputePipeline {
         const kinds: [8]vk.DescriptorType = @splat(.storage_buffer);
         var e = extra;
-        e.capture_statistics = true;
+        e.capture_statistics = self.ctx.enabled(Features.exec_ext);
         var p = try gpu.ComputePipeline.initExtra(self.ctx, code, kinds[0..buffers.len], push_size, 1, e);
         p.bindBuffers(self.ctx, buffers);
         return p;
@@ -188,7 +261,10 @@ pub const Lab = struct {
 pub const FmaPush = extern struct { iters: u32, lanes: u32, a: f32, b: f32 };
 const fma_groups = 4096; // workgroups of 256: 1 M lanes, far more than the card holds at once
 
-fn fmaRun(lab: *Lab, out: *std.Io.Writer, probe: []const u8, variant: []const u8, half: bool, wave: u32, k: u32, shared_floats: u32, lanes: u32, x: f64, y: f64) !void {
+const FmaResult = struct { tflops: f64, ns: f64, stats: report.Stats };
+
+/// Multiply-add rate of the alu kernel: K values per lane, `lanes` busy lanes per subgroup.
+fn fmaRate(lab: *Lab, half: bool, wave: u32, k: u32, shared_floats: u32, lanes: u32) !FmaResult {
     const code: []align(4) const u8 = if (half) &spv.fma16 else &spv.fma32;
     var pipe = try lab.pipeline(code, &.{lab.out.handle}, @sizeOf(FmaPush), .{ .subgroup_size = wave, .spec = &.{ k, shared_floats } });
     defer pipe.deinit(lab.ctx);
@@ -196,25 +272,43 @@ fn fmaRun(lab: *Lab, out: *std.Io.Writer, probe: []const u8, variant: []const u8
     const ns = try lab.measure(&pipe, &push, fma_groups);
     const busy_lanes = @as(f64, fma_groups * 256 / wave) * @as(f64, @floatFromInt(lanes));
     const flops = busy_lanes * @as(f64, @floatFromInt(k)) * @as(f64, @floatFromInt(push.iters)) * @as(f64, if (half) 4.0 else 2.0);
-    try report.write(out, .{ .device = "gpu", .probe = probe, .variant = variant, .x = x, .y = y, .value = flops / ns / 1e3, .unit = "TFLOP/s", .ns = ns, .stats = try statsOf(lab.ctx, &pipe) });
+    return .{ .tflops = flops / ns / 1e3, .ns = ns, .stats = try statsOf(lab.ctx, &pipe) };
+}
+
+fn fmaRun(lab: *Lab, out: *std.Io.Writer, probe: []const u8, variant: []const u8, half: bool, wave: u32, k: u32, shared_floats: u32, lanes: u32, x: f64, y: f64) !void {
+    const r = try fmaRate(lab, half, wave, k, shared_floats, lanes);
+    try report.write(out, .{ .device = "gpu", .probe = probe, .variant = variant, .x = x, .y = y, .value = r.tflops, .unit = "TFLOP/s", .ns = r.ns, .stats = r.stats });
+}
+
+/// Variant name for a number type at a subgroup width ("fp32-wave64", "fp16x2-wave16", ...).
+fn waveName(half: bool, wave: u32) []const u8 {
+    return switch (wave) {
+        64 => if (half) "fp16x2-wave64" else "fp32-wave64",
+        32 => if (half) "fp16x2-wave32" else "fp32-wave32",
+        16 => if (half) "fp16x2-wave16" else "fp32-wave16",
+        8 => if (half) "fp16x2-wave8" else "fp32-wave8",
+        else => unreachable, // waves() only yields these
+    };
 }
 
 fn probeAlu(lab: *Lab, out: *std.Io.Writer) !void {
     const ks: []const u32 = if (lab.quick) &.{ 4, 64 } else &.{ 1, 2, 4, 8, 12, 16, 24, 32, 48, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 512 };
-    for ([_]bool{ false, true }) |half| for ([_]u32{ 64, 32 }) |wave| {
-        const name = if (half) (if (wave == 64) "fp16x2-wave64" else "fp16x2-wave32") else (if (wave == 64) "fp32-wave64" else "fp32-wave32");
-        for (ks) |k| try fmaRun(lab, out, "alu", name, half, wave, k, 1, wave, @floatFromInt(k), 0);
+    var wbuf: [4]u32 = undefined;
+    for ([_]bool{ false, true }) |half| for (waves(lab.ctx, &wbuf)) |wave| {
+        for (ks) |k| try fmaRun(lab, out, "alu", waveName(half, wave), half, wave, k, 1, wave, @floatFromInt(k), 0);
     };
 }
 
 fn probeLanes(lab: *Lab, out: *std.Io.Writer) !void {
-    for ([_]u32{ 64, 32 }) |wave| {
-        const name = if (wave == 64) "fp32-wave64" else "fp32-wave32";
-        const ls: []const u32 = if (lab.quick) &.{ 1, wave } else if (wave == 64)
-            &.{ 1, 2, 4, 8, 16, 24, 32, 33, 40, 48, 56, 63, 64 }
-        else
-            &.{ 1, 2, 4, 8, 12, 16, 20, 24, 28, 31, 32 };
-        for (ls) |l| try fmaRun(lab, out, "lanes", name, false, wave, 32, 1, l, @floatFromInt(l), 0);
+    var wbuf: [4]u32 = undefined;
+    for (waves(lab.ctx, &wbuf)) |wave| {
+        const ls: []const u32 = if (lab.quick) &.{ 1, wave } else switch (wave) {
+            64 => &.{ 1, 2, 4, 8, 16, 24, 32, 33, 40, 48, 56, 63, 64 },
+            32 => &.{ 1, 2, 4, 8, 12, 16, 20, 24, 28, 31, 32 },
+            16 => &.{ 1, 2, 4, 6, 8, 9, 10, 12, 14, 15, 16 },
+            else => &.{ 1, 2, 3, 4, 5, 6, 7, 8 },
+        };
+        for (ls) |l| try fmaRun(lab, out, "lanes", waveName(false, wave), false, wave, 32, 1, l, @floatFromInt(l), 0);
     }
 }
 
@@ -228,7 +322,7 @@ fn probeOccupancy(lab: *Lab, out: *std.Io.Writer) !void {
             if (k == ks[0]) report.note("occupancy {d} KiB shared: above the device limit of {d} KiB, skipped\n", .{ s, lab.sharedLimit() / 1024 });
             continue;
         }
-        try fmaRun(lab, out, "occupancy", "fp32-wave64", false, 64, k, @max(1, s * 256), 64, @floatFromInt(k), @floatFromInt(s));
+        try fmaRun(lab, out, "occupancy", waveName(false, lab.wave), false, lab.wave, k, @max(1, s * 256), lab.wave, @floatFromInt(k), @floatFromInt(s));
     };
 }
 
@@ -237,7 +331,7 @@ fn probeOccupancy(lab: *Lab, out: *std.Io.Writer) !void {
 const LdsPush = extern struct { iters: u32, stride: u32 };
 
 fn probeLds(lab: *Lab, out: *std.Io.Writer) !void {
-    var pipe = try lab.pipeline(&spv.lds_bw, &.{lab.out.handle}, @sizeOf(LdsPush), .{ .subgroup_size = 64 });
+    var pipe = try lab.pipeline(&spv.lds_bw, &.{lab.out.handle}, @sizeOf(LdsPush), .{ .subgroup_size = lab.wave });
     defer pipe.deinit(lab.ctx);
     const stats = try statsOf(lab.ctx, &pipe);
     const strides: []const u32 = if (lab.quick) &.{ 1, 32 } else &.{ 1, 2, 3, 4, 5, 7, 8, 9, 16, 17, 24, 31, 32, 33, 48, 63, 64, 65, 128 };
@@ -277,7 +371,7 @@ const stream_groups = [_]u32{ 256, 512 };
 fn probeStream(lab: *Lab, out: *std.Io.Writer) !void {
     // Random contents: RDNA4 compresses memory, and zeros read up to 23% faster from the caches.
     try fillRandom(lab, lab.big.handle, lab.bigBytes(), 0x5eed);
-    var pipe = try lab.pipeline(&spv.stream, &.{ lab.big.handle, lab.out.handle }, @sizeOf(StreamPush), .{ .subgroup_size = 64 });
+    var pipe = try lab.pipeline(&spv.stream, &.{ lab.big.handle, lab.out.handle }, @sizeOf(StreamPush), .{ .subgroup_size = lab.wave });
     defer pipe.deinit(lab.ctx);
     const stats = try statsOf(lab.ctx, &pipe);
     var size_buf: [64]u64 = undefined;
@@ -318,7 +412,7 @@ fn probeChase(gpa: std.mem.Allocator, lab: *Lab, out: *std.Io.Writer) !void {
     var made: usize = 0;
     defer for (pipes[0..made]) |*p| p.deinit(lab.ctx);
     for (&pipes, 0..) |*p, vector| {
-        p.* = try lab.pipeline(&spv.chase, &.{ lab.big.handle, lab.out.handle }, @sizeOf(ChasePush), .{ .subgroup_size = 64, .spec = &.{@intCast(vector)} });
+        p.* = try lab.pipeline(&spv.chase, &.{ lab.big.handle, lab.out.handle }, @sizeOf(ChasePush), .{ .subgroup_size = lab.wave, .spec = &.{@intCast(vector)} });
         made += 1;
     }
     const stats = [2]report.Stats{ try statsOf(lab.ctx, &pipes[0]), try statsOf(lab.ctx, &pipes[1]) };
@@ -385,6 +479,15 @@ const CoopPush = extern struct { iters: u32 };
 
 fn probeCoop(gpa: std.mem.Allocator, lab: *Lab, out: *std.Io.Writer) !void {
     const ctx = lab.ctx;
+    if (!ctx.enabled(Features.coop_ext)) {
+        report.note("coop: no matrix units (VK_KHR_cooperative_matrix not offered), skipped\n", .{});
+        return;
+    }
+    // coop.glsl counts 4 subgroups of 64 per workgroup of 256.
+    if (!ctx.subgroupWidthOk(64)) {
+        report.note("coop: the shader needs 64-lane subgroups, this device has {d}..{d}, skipped\n", .{ ctx.subgroup_min, ctx.subgroup_max });
+        return;
+    }
     var count: u32 = 0;
     _ = try ctx.vki.getPhysicalDeviceCooperativeMatrixPropertiesKHR(ctx.physical, &count, null);
     const props = try gpa.alloc(vk.CooperativeMatrixPropertiesKHR, count);
@@ -393,14 +496,18 @@ fn probeCoop(gpa: std.mem.Allocator, lab: *Lab, out: *std.Io.Writer) !void {
     _ = try ctx.vki.getPhysicalDeviceCooperativeMatrixPropertiesKHR(ctx.physical, &count, props.ptr);
     for (props) |p| report.note("coopmat {d}x{d}x{d} A={t} C={t} result={t} scope={t}\n", .{ p.m_size, p.n_size, p.k_size, p.a_type, p.c_type, p.result_type, p.scope });
 
-    const Kind = struct { name: []const u8, code: []align(4) const u8, a: vk.ComponentTypeKHR, c: vk.ComponentTypeKHR, unit: []const u8 };
+    const Kind = struct { name: []const u8, code: []align(4) const u8, a: vk.ComponentTypeKHR, c: vk.ComponentTypeKHR, unit: []const u8, ext: ?[*:0]const u8 = null };
     const kinds = [_]Kind{
         .{ .name = "fp16-fp32acc", .code = &spv.coop_f16, .a = .float16_khr, .c = .float32_khr, .unit = "TFLOP/s" },
-        .{ .name = "bf16-fp32acc", .code = &spv.coop_bf16, .a = .bfloat16_khr, .c = .float32_khr, .unit = "TFLOP/s" },
-        .{ .name = "fp8e4m3-fp32acc", .code = &spv.coop_f8, .a = .float8_e4m3_ext, .c = .float32_khr, .unit = "TFLOP/s" },
+        .{ .name = "bf16-fp32acc", .code = &spv.coop_bf16, .a = .bfloat16_khr, .c = .float32_khr, .unit = "TFLOP/s", .ext = Features.bf16_ext },
+        .{ .name = "fp8e4m3-fp32acc", .code = &spv.coop_f8, .a = .float8_e4m3_ext, .c = .float32_khr, .unit = "TFLOP/s", .ext = Features.f8_ext },
         .{ .name = "int8-int32acc", .code = &spv.coop_i8, .a = .sint8_khr, .c = .sint32_khr, .unit = "TOP/s" },
     };
     for (kinds, 0..) |kd, idx| {
+        if (kd.ext) |e| if (!ctx.enabled(e)) {
+            report.note("coop {s}: {s} not offered, skipped\n", .{ kd.name, e });
+            continue;
+        };
         const supported = for (props) |p| {
             if (p.m_size == 16 and p.n_size == 16 and p.k_size == 16 and p.a_type == kd.a and p.c_type == kd.c) break true;
         } else false;
@@ -421,6 +528,9 @@ fn probeCoop(gpa: std.mem.Allocator, lab: *Lab, out: *std.Io.Writer) !void {
 // ---------------------------------------------------------------- combined: networks
 
 const MlpPush = extern struct { iters: u32, layers: u32 };
+
+/// GPU results that disagreed with the CPU twin this run. Any at all fails the run.
+pub var wrong_results: std.atomic.Value(u32) = .init(0);
 const mlp_layers = 4;
 const mlp_groups = 2048; // one 64-lane subgroup each
 const weight_scale = 1.0 / 16.0;
@@ -476,12 +586,23 @@ fn probeMlp(gpa: std.mem.Allocator, lab: *Lab, out: *std.Io.Writer) !void {
                 report.note("mlp {s} W={d}: does not fit, skipped\n", .{ variant, w });
                 continue;
             }
-            var pipe = try lab.pipeline(place.code(), &.{ lab.big.handle, lab.out.handle }, @sizeOf(MlpPush), .{ .subgroup_size = 64, .spec = &.{ w, nps } });
+            var pipe = try lab.pipeline(place.code(), &.{ lab.big.handle, lab.out.handle }, @sizeOf(MlpPush), .{ .subgroup_size = lab.wave, .spec = &.{ w, nps } });
             defer pipe.deinit(ctx);
             // Correctness first: a few inputs, every network's output against the CPU.
             var check: MlpPush = .{ .iters = 3, .layers = mlp_layers };
             _ = try lab.once(&pipe, &check, mlp_groups);
-            try checkMlp(gpa, lab, weights, w, nets, check.iters);
+            checkMlp(gpa, lab, weights, w, nets, check.iters) catch |err| switch (err) {
+                // A wrong answer is a finding about this device and its compiler (Intel's
+                // Windows driver at wave 32 with W=256 in registers): record it, skip the
+                // timing, measure the rest, and fail the run at the end (main.zig).
+                error.MlpMismatch => {
+                    _ = wrong_results.fetchAdd(1, .monotonic);
+                    report.note("mlp {s} W={d} at wave {d}: the GPU's answer is wrong, not timed\n", .{ variant, w, lab.wave });
+                    try report.write(out, .{ .device = "gpu", .probe = "mlp-wrong", .variant = variant, .x = @floatFromInt(w), .y = @floatFromInt(nps), .value = @floatFromInt(lab.wave), .unit = "wave", .ns = 0 });
+                    continue;
+                },
+                else => return err,
+            };
 
             var push: MlpPush = .{ .iters = 1, .layers = mlp_layers };
             const ns = try lab.measure(&pipe, &push, mlp_groups);
@@ -569,7 +690,11 @@ pub fn run(gpa: std.mem.Allocator, lab: *Lab, out: *std.Io.Writer, name: []const
 
 /// Every compile statistic the driver offers for one probe shader, by name and description.
 pub fn listStats(lab: *Lab) !void {
-    var pipe = try lab.pipeline(&spv.fma32, &.{lab.out.handle}, @sizeOf(FmaPush), .{ .subgroup_size = 64, .spec = &.{ 8, 1 } });
+    if (!lab.ctx.enabled(Features.exec_ext)) {
+        std.debug.print("this driver reports no compile statistics (VK_KHR_pipeline_executable_properties not offered)\n", .{});
+        return;
+    }
+    var pipe = try lab.pipeline(&spv.fma32, &.{lab.out.handle}, @sizeOf(FmaPush), .{ .subgroup_size = lab.wave, .spec = &.{ 8, 1 } });
     defer pipe.deinit(lab.ctx);
     var stats: [64]vk.PipelineExecutableStatisticKHR = undefined;
     for (try pipe.statistics(lab.ctx, &stats)) |st| std.debug.print("{s}: {s}\n", .{ std.mem.sliceTo(&st.name, 0), std.mem.sliceTo(&st.description, 0) });
@@ -584,6 +709,25 @@ test "gpu every probe runs and the networks match the CPU (small sizes)" {
     defer lab.deinit();
     var sink: std.Io.Writer.Discarding = .init(&.{});
     for (all) |name| try std.testing.expect(try run(std.testing.allocator, &lab, &sink.writer, name));
+    try std.testing.expectEqual(@as(u32, 0), gpu.validation_messages.load(.monotonic));
+}
+
+test "gpu chooseWave picks an allowed width, and --wave pins the one asked for" {
+    report.progress = false;
+    var feats: Features = .{};
+    var ctx = try gpu.Context.init(std.testing.allocator, feats.options(true));
+    defer ctx.deinit();
+    var lab = try Lab.init(&ctx, true);
+    defer lab.deinit();
+    var sink: std.Io.Writer.Discarding = .init(&.{});
+    try lab.chooseWave(&sink.writer, null);
+    try std.testing.expect(ctx.subgroupWidthOk(lab.wave));
+    var buf: [4]u32 = undefined;
+    const ws = waves(&ctx, &buf);
+    const last = ws[ws.len - 1];
+    try lab.chooseWave(&sink.writer, last);
+    try std.testing.expectEqual(last, lab.wave);
+    try std.testing.expectError(error.WaveNotAllowed, lab.chooseWave(&sink.writer, ctx.subgroup_max * 2));
     try std.testing.expectEqual(@as(u32, 0), gpu.validation_messages.load(.monotonic));
 }
 
@@ -608,7 +752,7 @@ test "gpu stream reads the blocks in strict sweep order" {
     const v = in.slice(f32);
     @memset(v, 0);
     for (0..nblocks * 256) |k| v[4 * k] = @floatFromInt(k);
-    var pipe = try lab.pipeline(&spv.stream, &.{ in.handle, res.handle }, @sizeOf(StreamPush), .{ .subgroup_size = 64 });
+    var pipe = try lab.pipeline(&spv.stream, &.{ in.handle, res.handle }, @sizeOf(StreamPush), .{ .subgroup_size = lab.wave });
     defer pipe.deinit(lab.ctx);
     const push: StreamPush = .{ .nblocks = nblocks, .iters = iters };
     _ = try lab.once(&pipe, &push, groups);
