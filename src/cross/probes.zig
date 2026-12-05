@@ -106,15 +106,22 @@ const Rig = struct {
     readback: gpu.Buffer, // CPU memory, cached
     quick: bool,
 
-    const in_bytes = 512 << 20;
-    const out_bytes = 256 << 20;
+    /// 512 / 256 MiB, or half of host.bigAllocBytes each where that is less (an 8 GB machine:
+    /// 256 / 256). The largest task needs 256 MiB of each (map: 64 M floats; trees: 2 M rows of
+    /// 32 features in).
+    fn inBytes() u64 {
+        return @min(512 << 20, cpu_host.bigAllocBytes() / 2);
+    }
+    fn outBytes() u64 {
+        return @min(256 << 20, cpu_host.bigAllocBytes() / 2);
+    }
 
     fn init(gpa: std.mem.Allocator, lab: *Lab, quick: bool) !Rig {
         const ctx = lab.ctx;
         const pool = try Pool.init(gpa, clock.cpuCount());
         errdefer pool.deinit();
-        const ib: u64 = if (quick) 16 << 20 else in_bytes;
-        const ob: u64 = if (quick) 16 << 20 else out_bytes;
+        const ib: u64 = if (quick) 16 << 20 else inBytes();
+        const ob: u64 = if (quick) 16 << 20 else outBytes();
         var input = try gpu.Buffer.init(ctx, ib, usage, dl_hv, .{});
         errdefer input.deinit(ctx);
         var output = try gpu.Buffer.init(ctx, ob, usage, .{ .device_local = true }, .{});
@@ -133,10 +140,12 @@ const Rig = struct {
     }
 
     fn inputSlice(self: *Rig, comptime T: type, n: usize) []T {
+        if (n * @sizeOf(T) > self.input.size) @panic("cross: task input larger than the rig's input buffer");
         return @as([*]T, @ptrCast(@alignCast(self.input.mapped.?)))[0..n];
     }
 
     fn readbackSlice(self: *Rig, comptime T: type, n: usize) []T {
+        if (n * @sizeOf(T) > self.readback.size) @panic("cross: task output larger than the rig's readback buffer");
         return @as([*]T, @ptrCast(@alignCast(self.readback.mapped.?)))[0..n];
     }
 };

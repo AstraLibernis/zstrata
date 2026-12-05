@@ -390,6 +390,23 @@ fn probeStream(lab: *Lab, out: *std.Io.Writer) !void {
 
 const StreamPush = extern struct { nblocks: u32, iters: u32 };
 
+/// Copy `bytes` to the start of device-local `dst` through a staging buffer of at most 64 MiB
+/// (uploadOnce stages it all at once: 512 MiB of weights then took 1 GiB of RAM, and on a
+/// machine whose GPU memory is system RAM that pushed the rest of the run out of memory).
+fn uploadChunked(lab: *Lab, dst: vk.Buffer, bytes: []const u8) !void {
+    const chunk: u64 = @min(bytes.len, 64 << 20);
+    var staging = try gpu.Buffer.init(lab.ctx, chunk, .{ .transfer_src = true }, .{ .host_visible = true, .host_coherent = true }, .{});
+    defer staging.deinit(lab.ctx);
+    var off: u64 = 0;
+    while (off < bytes.len) : (off += chunk) {
+        const n = @min(chunk, bytes.len - off);
+        @memcpy(staging.mapped.?[0..n], bytes[off..][0..n]);
+        try lab.cmds.begin(lab.ctx);
+        lab.ctx.vkd.cmdCopyBuffer(lab.cmds.cmd, staging.handle, dst, &.{.{ .src_offset = 0, .dst_offset = off, .size = n }});
+        try lab.cmds.submitAndWait(lab.ctx);
+    }
+}
+
 /// Fill the first `bytes` of `dst` with seeded random bytes, through a staging buffer of at
 /// most 64 MiB.
 fn fillRandom(lab: *Lab, dst: vk.Buffer, bytes: u64, seed: u64) !void {
@@ -423,7 +440,7 @@ fn probeChase(gpa: std.mem.Allocator, lab: *Lab, out: *std.Io.Writer) !void {
         const ring = try gpa.alloc(u32, s / 4);
         defer gpa.free(ring);
         buildRing(ring, rng.random());
-        try gpu.uploadOnce(lab.ctx, &lab.cmds, lab.big.handle, std.mem.sliceAsBytes(ring));
+        try uploadChunked(lab, lab.big.handle, std.mem.sliceAsBytes(ring));
         for (&pipes, stats, [_][]const u8{ "scalar", "vector" }) |*pipe, st, name| {
             var push: ChasePush = .{ .iters = 256 };
             const ns = try measureChase(lab, pipe, &push, rng.random(), @intCast(s / 128));
@@ -572,7 +589,7 @@ fn probeMlp(gpa: std.mem.Allocator, lab: *Lab, out: *std.Io.Writer) !void {
     defer gpa.free(weights);
     var rng = std.Random.DefaultPrng.init(42);
     for (weights) |*v| v.* = (rng.random().float(f32) * 2 - 1) * weight_scale;
-    try gpu.uploadOnce(ctx, &lab.cmds, lab.big.handle, std.mem.sliceAsBytes(weights));
+    try uploadChunked(lab, lab.big.handle, std.mem.sliceAsBytes(weights));
 
     const widths: []const u32 = if (lab.quick) &.{ 8, 32 } else &.{ 8, 16, 24, 32, 48, 64, 96, 128, 192, 256 };
     for (widths) |w| for ([_]Place{ .reg, .lds, .lds4, .mem, .mem4 }) |place| {

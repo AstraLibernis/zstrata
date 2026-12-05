@@ -14,6 +14,7 @@ const builtin = @import("builtin");
 const gpu = @import("gpu.zig");
 const cpu_probes = @import("cpu/probes.zig");
 const simd = @import("lib/simd.zig");
+const host = @import("cpu/host.zig");
 const vk = gpu.vk;
 
 pub fn run(gpa: std.mem.Allocator, w: *std.Io.Writer, requested: ?usize) !void {
@@ -61,7 +62,10 @@ fn surveyCpu(w: *std.Io.Writer) !void {
         for (feats) |f| if (builtin.cpu.has(.aarch64, f[0])) try w.print(" {s}", .{f[1]});
     }
     try w.print("\n", .{});
+    const ram = std.process.totalSystemMemory() catch 0;
+    try w.print("  memory     {d} MiB of RAM\n", .{ram >> 20});
     try w.print("  choice     vectors of {d} f32 / {d} f64; multiply-add {s}\n", .{ simd.width(f32), simd.width(f64), if (simd.fused_is_an_instruction) "fused (one instruction)" else "separate multiply and add" });
+    try w.print("             largest probe buffer {d} MiB (1 GiB, or RAM / 8 where less: the check's RAM ring, the largest link transfer)\n", .{host.bigAllocBytes() >> 20});
 }
 
 // ---------------------------------------------------------------- GPU

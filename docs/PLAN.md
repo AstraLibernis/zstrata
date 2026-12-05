@@ -53,7 +53,14 @@ a Surface Pro 7+ (Iris Xe, Intel Windows driver): no matrix units, widths 8/16/3
 choice 16), 1023 MiB storage range, 36-bit timestamps (wrap handled in timings and
 calibration), shared memory heap. Found: Intel's compiler gets mlp reg-one W=256 wrong at wave
 32 (now a `gpu,mlp-wrong` row, run exits 1); on battery, a windowless run is power-throttled to
-~1 GHz unless `--no-throttle`. To do: the AMD machine runs the tests and one full run on this
+~1 GHz unless `--no-throttle`. Buffer sizes now follow the RAM (host.bigAllocBytes: 1 GiB, or RAM/8): with fixed 1 GiB
+buffers on 8 GB the RAM marker went 270 ns -> 30 us after the link part (Windows trimmed the
+idle ring); now clean through link. Open: in a process that has used the Iris Xe, the RAM
+marker still drifts up during the gpu and cross parts (+18% to 11x between runs), so full runs
+here flag themselves disturbed. Not memory pressure (working set <= 1.7 GB, 4 GB free), not a
+busy thread (4 threads, idle), not system-wide (a fresh process measures 280 ns at once); about
+1 M page faults during the gpu part point at the driver's residency work (TLB shootdowns?).
+To do: the AMD machine runs the tests and one full run on this
 branch (its measured width may differ from the 64 used for docs/).
 
 ## Later (not started)

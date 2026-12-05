@@ -28,8 +28,13 @@ const gpu_probes = @import("../gpu/probes.zig");
 
 const reps = 5;
 
+/// Transfer sizes, up to host.bigAllocBytes: each probe holds three buffers of the largest.
 fn sizes(quick: bool) []const u64 {
-    return if (quick) &.{ 4 << 10, 1 << 20 } else &.{ 4 << 10, 16 << 10, 64 << 10, 256 << 10, 1 << 20, 4 << 20, 16 << 20, 64 << 20, 256 << 20, 1 << 30 };
+    const list: []const u64 = if (quick) &.{ 4 << 10, 1 << 20 } else &.{ 4 << 10, 16 << 10, 64 << 10, 256 << 10, 1 << 20, 4 << 20, 16 << 20, 64 << 20, 256 << 20, 1 << 30 };
+    const cap = host.bigAllocBytes();
+    var n = list.len;
+    while (n > 1 and list[n - 1] > cap) n -= 1;
+    return list[0..n];
 }
 
 const usage: vk.BufferUsageFlags = .{ .storage_buffer = true, .transfer_dst = true, .transfer_src = true };

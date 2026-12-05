@@ -108,6 +108,18 @@ pub fn pin(cpu: u32) void {
 
 /// Sleep about `ms` milliseconds. Windows rounds up to its timer tick (often 15.6 ms), which only
 /// lengthens the idle gap it is used for.
+/// The most one buffer of a probe may take: 1 GiB, or an eighth of the machine's RAM rounded
+/// down to a power of two where that is less (16 GB and up: 1 GiB; an 8 GB laptop: 512 MiB).
+/// A full run holds several at once (the check's RAM ring, the link probe's source, staging and
+/// GPU buffers, the GPU's big buffer); past the RAM, Windows trims the idle ones and every
+/// later read of them faults (the RAM marker went from 270 ns to 30 us on an 8 GB Surface).
+pub fn bigAllocBytes() u64 {
+    const cap: u64 = 1 << 30;
+    const ram = std.process.totalSystemMemory() catch return cap;
+    if (ram / 8 < (64 << 20)) return 64 << 20;
+    return @min(cap, std.math.floorPowerOfTwo(u64, ram / 8));
+}
+
 pub fn sleepMs(ms: u32) void {
     if (is_windows) return win.Sleep(ms);
     const linux = std.os.linux;

@@ -517,10 +517,12 @@ pub const Check = struct {
     quick: bool,
     marks: std.ArrayList(Marks) = .empty,
 
-    /// RAM ring: 1 GiB, far past the 96 MiB L3 (the 256 MiB chase row is too noisy as a marker,
-    /// 12-13% across clean runs). Built once and kept for the whole run.
+    /// RAM ring: host.bigAllocBytes (1 GiB with 16 GB of RAM or more), far past the L3 (96 MiB
+    /// on the Ryzen the 1 GiB was chosen on: the 256 MiB chase row was too noisy as a marker,
+    /// 12-13% across clean runs; 512 MiB on an 8 GB Surface with 8 MiB of L3). Built once and
+    /// kept for the whole run.
     pub fn init(gpa: std.mem.Allocator, quick: bool) !Check {
-        const ram_bytes: usize = if (quick) 1 << 20 else 1 << 30;
+        const ram_bytes: usize = if (quick) 1 << 20 else @intCast(host.bigAllocBytes());
         const l1 = try gpa.alloc(u32, (4 << 10) / 4);
         errdefer gpa.free(l1);
         const ram = try gpa.alloc(u32, ram_bytes / 4);
