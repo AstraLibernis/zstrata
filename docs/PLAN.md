@@ -78,8 +78,47 @@ features; all tests pass; GPU alu/stream/chase/lds/mlp identical; the wave-32 ml
 is still there; the RAM-after-GPU rise is the same (116 -> 207-288 ns), so it is not this
 driver version. Small dispatches got slower: cross nets gpu-kernel 187-198 us vs 129-168 at
 n=1, 400-430 vs 245-314 at n=64. Kept 7085.
-To do: the AMD machine runs the tests and one full run on this
-branch (its measured width may differ from the 64 used for docs/).
+
+## S9 Close out the Surface / Iris Xe branch (open, 2026-12-05)
+What is still open or missing from S8, in order. Each item names how it is checked.
+
+1. **RAM latency after the GPU (open bug).** In a process that has used the Iris Xe, RAM
+   latency rises from 116 ns to 145-288 ns; a fresh process reads 116 ns. Ruled out: memory
+   pressure, a busy thread, system-wide load, the driver version (7085 and 7095 behave the
+   same). Next steps:
+   - a. Test the VBS/HVCI theory: turn off memory integrity (HVCI), reboot, do one full run on
+     AC + best performance, then turn it back on. **Lowers security; only with the owner's
+     OK, as a test, restored the same day.** If the rise goes away, the cause is the
+     hypervisor's mappings, not our code.
+   - b. If HVCI is not it: count page faults and TLB flushes per part (ETW or performance
+     counters) to see whether the driver's residency work matches the rise.
+   - c. Either way, decide how runs report it: measure CPU/RAM rows in their own process
+     before the GPU is opened, or keep the flag and explain it on the page.
+2. **Gpu-part drift under best performance on battery.** Not re-measured: all battery full
+   runs were on Balanced. One full run on battery + best performance + `--no-throttle`.
+3. **Intel wave-32 miscompile (mlp reg-one W=256).** Present on 7085 and 7095. Missing: a
+   minimal shader that shows it on its own, and a report to Intel with it. zstrata already
+   picks width 16 here and flags it with the `gpu,mlp-wrong` row; keep that row until a
+   driver fixes it.
+4. **Tablet settings page (missing).** `docs/speed-playbook.md` covers code rules for the
+   AMD desktop only. Write `docs/surface-settings.md`: the settings that change measurements
+   on this machine, each with the command to set it, the command to undo it and the run that
+   measured it. Known so far: power-mode slider on best performance
+   (`powercfg /overlaysetactive ded574b5-45a0-4f42-8737-46345c09c238`, undo with the
+   all-zero GUID); AC over battery; `--no-throttle` on battery; Surface driver 101.7085 over
+   Intel's generic 101.7095. No overclocking or undervolting.
+5. **Settings not yet measured** (one run each against the best-performance baseline,
+   keep only what moves the numbers): hardware-accelerated GPU scheduling, Game Mode,
+   processor min/max state and core parking in the active power plan, PCIe link-state power
+   management, Intel Graphics Command Center power setting. Results go into item 4.
+6. **Repeatability on the Surface.** Rules say medians of 4 full runs; the AC +
+   best-performance set has 3 (runs 9-11). One more full run, then take the medians.
+7. **Surface data is not saved anywhere else.** `docs/data/` is never committed, so the
+   Surface runs (surface-*.csv) exist only on the tablet. Copy them to the desktop or to a
+   data location outside the repo.
+8. **AMD machine check, then merge.** The AMD desktop runs the tests and one full run on this
+   branch (its measured width may differ from the 64 in docs/); if its numbers match main,
+   merge `windows-iris-xe` into main.
 
 ## Later (not started)
 - Run the new rows on Linux (lds4, mem4, wait, batch, spawn-join-1mib, roundtrip splits have
