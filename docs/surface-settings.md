@@ -126,7 +126,7 @@ between baselines alone).
 | setting | value | why it stays |
 |---|---|---|
 | Memory integrity (HVCI), VBS | on | security; suspected cause of the RAM-after-GPU rise, to be tested once with the owner's OK (PLAN S9.1a) |
-| Hardware-accelerated GPU scheduling | not set (driver default) | not measured yet: needs a reboot (PLAN S9.5a) |
+| Hardware-accelerated GPU scheduling | off | not available: the Intel driver (7095) reports `DriverSupportState:AlwaysOff` to dxdiag, so Windows ignores the switch; Intel offers it on Arc and newer only (checked 2026-12-05) |
 | Timer resolution | 15.625 ms | only matters for sleeps; zstrata times with QPC (10 MHz) |
 | Battery saver | off | it forces efficiency mode |
 

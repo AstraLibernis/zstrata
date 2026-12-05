@@ -113,7 +113,9 @@ What is still open or missing from S8, in order. Each item names how it is check
    medium dispatches 1.2-2.5x faster and steady, 12 of 12 runs); processor min 100%, energy
    preference 0, PCIe ASPM off and Game Mode off changed nothing; core parking is already off
    on AC. Still to do:
-   - a. Hardware-accelerated GPU scheduling: needs a reboot, so it is run on its own.
+   - a. Hardware-accelerated GPU scheduling: not testable here. dxdiag reports
+     `Hardware Scheduling: DriverSupportState:AlwaysOff` on Intel 7095 (Iris Xe, WDDM 3.2), so
+     the switch does nothing on this GPU. Done.
    - b. Driver comparison redone with the plan on Maximum Performance: 7095 = 7085 on cross nets
      (129-134 / 169-171 / ~7450 us), so the S8 "7095 is slower" was the plan. 7095 installed
      and pinned (owner's choice). The bimodal launch phase in C2 was on the AMD desktop, so this
