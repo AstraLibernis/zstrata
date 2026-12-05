@@ -69,6 +69,20 @@ Runs on Linux and Windows from the same source; OS-specific calls sit behind
   and records as `gpu,setting,wave-trial-fp32` / `wave-chosen` rows; `--wave N` pins one
   instead (`wave-asked`). A GPU result that disagrees with the CPU is a `gpu,mlp-wrong` row,
   the rest of the run goes on, and the run exits 1.
+- **The machine, and the settings that move a measurement:** the survey starts with what the
+  machine reports openly, without extra tools: the OS version; from the firmware's SMBIOS
+  tables the machine, firmware version and date, board, CPU socket and each memory module
+  (type, rated and running speed, part number; serial numbers are left out); microcode; and
+  from CPUID the CPU's brand, family/model/stepping, cache sizes and the features it really
+  has (with a warning when the binary was built for features this CPU lacks). Then the
+  settings that change results: power line and battery, battery saver, the power plan and
+  power-mode slider, the processor min/max state, boost mode and energy preference in force
+  now, the timer resolution, hardware GPU scheduling, VBS / memory integrity and whether a
+  hypervisor sits underneath (Windows); or cpufreq driver, governor, energy preference and
+  turbo, platform profile, transparent huge pages, clocksource, mitigations, amdgpu
+  performance level and thermal zones (Linux; the memory modules need root there). Every run
+  also writes the numeric ones as `system,setting,...` rows first, so two run files say
+  whether they were taken under the same conditions.
 - **Windows on Intel Xe (Iris Xe):** Intel's driver ships the loader too. What it reports:
   no matrix units (`coop` skips), subgroup widths 8, 16, 32 (the measured choice is 16: 32
   runs out of registers sooner; `alu` and `lanes` compare all three), a 1023 MiB storage range

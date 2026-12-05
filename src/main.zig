@@ -20,6 +20,7 @@ const gpu_probes = @import("gpu/probes.zig");
 const link_probes = @import("link/probes.zig");
 const cross_probes = @import("cross/probes.zig");
 const survey = @import("survey.zig");
+const sysinfo = @import("sysinfo.zig");
 
 pub const Part = enum { cpu, link, gpu, cross, all };
 
@@ -100,7 +101,7 @@ pub fn main(init: std.process.Init) !void {
     // What every piece of hardware reports and offers, and what zstrata would choose on it.
     // Opens no device, so it also covers GPUs that cannot be opened.
     if (do_survey) {
-        try survey.run(gpa, out, device_index);
+        try survey.run(gpa, io, out, device_index);
         return out.flush();
     }
 
@@ -126,6 +127,11 @@ pub fn main(init: std.process.Init) !void {
     }
 
     try out.writeAll(report.header);
+    // The settings that change what a run measures (power line, plan limits, boost, timer,
+    // hypervisor...), so two run files say whether they were taken under the same conditions.
+    var set_buf: [16]sysinfo.Setting = undefined;
+    for (sysinfo.settings(io, &set_buf)) |st|
+        try report.write(out, .{ .device = "system", .probe = "setting", .variant = st.name, .x = 0, .value = st.value, .unit = st.unit, .ns = 0 });
     // --no-throttle: opt this process out of Windows power throttling (host.noThrottling). The
     // row says whether it took effect, so a run file records how it was made.
     if (no_throttle) {
@@ -185,4 +191,5 @@ test {
     _ = gpu_probes;
     _ = link_probes;
     _ = cross_probes;
+    _ = sysinfo;
 }

@@ -16,8 +16,10 @@ const cpu_probes = @import("cpu/probes.zig");
 const simd = @import("lib/simd.zig");
 const host = @import("cpu/host.zig");
 const vk = gpu.vk;
+const sysinfo = @import("sysinfo.zig");
 
-pub fn run(gpa: std.mem.Allocator, w: *std.Io.Writer, requested: ?usize) !void {
+pub fn run(gpa: std.mem.Allocator, io: std.Io, w: *std.Io.Writer, requested: ?usize) !void {
+    try sysinfo.survey(gpa, io, w);
     try surveyCpu(w);
     var bare = gpu.BareInstance.init() catch |err| {
         try w.print("\nvulkan: no loader or instance ({t}); the GPU parts cannot run here\n", .{err});
