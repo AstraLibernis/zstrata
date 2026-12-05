@@ -120,8 +120,18 @@ What is still open or missing from S8, in order. Each item names how it is check
      (129-134 / 169-171 / ~7450 us), so the S8 "7095 is slower" was the plan. 7095 installed
      and pinned (owner's choice). The bimodal launch phase in C2 was on the AMD desktop, so this
      Intel setting does not explain it; it stays open there.
-   - c. One full run with the plan on Maximum Performance: does it change the RAM-after-GPU
-     rise (item 1)?
+   - c. One full run with the plan on Maximum Performance (run13, 2026-12-05, Intel 7095, AC +
+     best performance, 305 s): the RAM-after-GPU rise is smaller but still there: 118 / 124 /
+     120 ns through cpu and link, then 150 and 153 ns after gpu and cross (runs 9-12 on
+     Balanced: 149-297 ns). Not fixed. The run flagged itself for a new reason: FMA at the
+     last checkpoint 0.355 vs 0.485 TFLOP/s (-27%) with the clock at 3.95 GHz; candidate: the
+     GPU held at its high state shares the package power after the cross part, so AVX-512
+     work gets less (not measured). GPU throughput rows unchanged (gpu part median 1.00x of
+     run11); short GPU work faster (cross map gpu-kernel 2.5x, chain-long n=10K 2.4x, trees
+     n=4096 1.23x). One stall: cross nets gpu-resident n=16/64 took 8.7 / 13.4 ms (kernel
+     itself 184 us; in cross-only runs 214 / 616 us), seen once. Next: a second full run to see
+     whether the FMA drop and the stall repeat; if the FMA drop repeats, read package power
+     and GPU busy at the last checkpoint.
    - d. Decide whether benchmarks set it themselves (with the power-mode slider) and record it
      as a `system,setting` row, so a run says which GPU state it ran in.
 6. **Repeatability on the Surface.** Rules say medians of 4 full runs; the AC +
