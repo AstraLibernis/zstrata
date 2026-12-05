@@ -92,8 +92,14 @@ What is still open or missing from S8, in order. Each item names how it is check
      hypervisor's mappings, not our code.
    - b. If HVCI is not it: count page faults and TLB flushes per part (ETW or performance
      counters) to see whether the driver's residency work matches the rise.
-   - c. Either way, decide how runs report it: measure CPU/RAM rows in their own process
-     before the GPU is opened, or keep the flag and explain it on the page.
+   - c. Reporting: done (2026-12-05). Each checkpoint also takes the markers in a fresh
+     process (`zstrata --marks`, never opens the GPU; rows `cpu,check-fresh`), and those decide
+     the `disturbed` flag: they show whether the machine changed speed. This process's markers
+     stay as `cpu,check` rows with `worst-move-in-process`, and a move only there is reported
+     as an after-effect. First run with it (run15): machine markers within 1.7% across the run,
+     not disturbed; in-process RAM 116 -> 144 / 151 ns after gpu and cross (fresh: 118 / 116),
+     worst-move-in-process 30%. Every earlier Surface run that flagged itself on RAM latency
+     was this after-effect, not an unreliable machine.
 2. **Gpu-part drift under best performance on battery.** Not re-measured: all battery full
    runs were on Balanced. One full run on battery + best performance + `--no-throttle`.
 3. **Intel wave-32 miscompile (mlp reg-one W=256).** Present on 7085 and 7095. Missing: a
@@ -129,9 +135,11 @@ What is still open or missing from S8, in order. Each item names how it is check
      work gets less (not measured). GPU throughput rows unchanged (gpu part median 1.00x of
      run11); short GPU work faster (cross map gpu-kernel 2.5x, chain-long n=10K 2.4x, trees
      n=4096 1.23x). One stall: cross nets gpu-resident n=16/64 took 8.7 / 13.4 ms (kernel
-     itself 184 us; in cross-only runs 214 / 616 us), seen once. Next: a second full run to see
-     whether the FMA drop and the stall repeat; if the FMA drop repeats, read package power
-     and GPU busy at the last checkpoint.
+     itself 184 us; in cross-only runs 214 / 616 us), seen once. Second full run (run14, same
+     settings, 280 s): neither repeated (FMA at the end 0.484, nets gpu-resident n=16/64
+     215 / 248 us), so both were one-offs. The RAM-after-GPU rise was full size again (279 /
+     191 ns; three fresh processes right after: 118-119 ns), so the plan does not shrink it:
+     run13's 150 ns was chance.
    - d. Decide whether benchmarks set it themselves (with the power-mode slider) and record it
      as a `system,setting` row, so a run says which GPU state it ran in.
 6. **Repeatability on the Surface.** Rules say medians of 4 full runs; the AC +

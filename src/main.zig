@@ -43,6 +43,24 @@ fn settle(io: std.Io, ctx: ?gpu.Context) !void {
     try io.sleep(.fromMilliseconds(2000), .awake);
 }
 
+/// Take the checkpoint markers again in a fresh process (`zstrata --marks`, which never opens
+/// the GPU) and add them to `c` as `cpu,check-fresh` rows: the machine's own state, apart from
+/// after-effects of the GPU work in this process. If that process cannot run, the run keeps
+/// its in-process markers and says so.
+fn freshMarks(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, c: *cpu_probes.Check, point: u32, no_throttle: bool) !void {
+    const exe = try std.process.executablePathAlloc(io, gpa);
+    defer gpa.free(exe);
+    const argv: []const []const u8 = if (no_throttle) &.{ exe, "--marks", "--no-throttle" } else &.{ exe, "--marks" };
+    const r = std.process.run(gpa, io, .{ .argv = argv }) catch |err| {
+        report.note("fresh-process markers: could not start ({t}); the flag uses this process's markers\n", .{err});
+        return;
+    };
+    defer gpa.free(r.stdout);
+    defer gpa.free(r.stderr);
+    if (!r.term.success() or !try c.addFresh(gpa, out, point, r.stdout))
+        report.note("fresh-process markers at checkpoint {d}: none read; the flag uses this process's markers\n", .{point});
+}
+
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const io = init.io;
@@ -56,6 +74,7 @@ pub fn main(init: std.process.Init) !void {
     var no_check = false;
     var no_throttle = false;
     var do_survey = false;
+    var marks_only = false;
     var device_index: ?usize = null;
     var wave: ?u32 = null;
     var i: usize = 1;
@@ -77,6 +96,8 @@ pub fn main(init: std.process.Init) !void {
             no_throttle = true;
         } else if (std.mem.eql(u8, a, "survey")) {
             do_survey = true;
+        } else if (std.mem.eql(u8, a, "--marks")) {
+            marks_only = true; // internal: the fresh-process half of the disturbance check
         } else if (std.mem.eql(u8, a, "--device") and i + 1 < argv.len) {
             i += 1;
             device_index = std.fmt.parseInt(usize, argv[i], 10) catch {
@@ -111,6 +132,15 @@ pub fn main(init: std.process.Init) !void {
     // Opens no device, so it also covers GPUs that cannot be opened.
     if (do_survey) {
         try survey.run(gpa, io, out, device_index);
+        return out.flush();
+    }
+    // `--marks`: one set of checkpoint markers from a process that has done nothing else
+    // (no GPU, no header), read back by freshMarks in the run that started it.
+    if (marks_only) {
+        if (no_throttle) _ = host.noThrottling();
+        var c = try cpu_probes.Check.init(gpa, quick);
+        defer c.deinit(gpa);
+        try c.take(gpa, out, 0);
         return out.flush();
     }
 
@@ -165,6 +195,7 @@ pub fn main(init: std.process.Init) !void {
         if (check) |*c| {
             try settle(io, ctx);
             try c.take(gpa, out, point);
+            try freshMarks(gpa, io, out, c, point, no_throttle);
             point += 1;
         }
         for (only orelse names(part)) |name| {
@@ -181,6 +212,7 @@ pub fn main(init: std.process.Init) !void {
     if (check) |*c| {
         try settle(io, ctx);
         try c.take(gpa, out, point);
+        try freshMarks(gpa, io, out, c, point, no_throttle);
         _ = try c.finish(out);
     }
 

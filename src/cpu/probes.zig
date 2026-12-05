@@ -516,6 +516,11 @@ pub const Check = struct {
     ram_at: u32 = 0,
     quick: bool,
     marks: std.ArrayList(Marks) = .empty,
+    /// The same markers taken in a fresh process at each checkpoint (`zstrata --marks`, see
+    /// `addFresh`). That process has never used the GPU, so it shows the machine's own state;
+    /// this process can carry after-effects of its own GPU work (on Iris Xe, RAM latency
+    /// 116 -> 150-290 ns after the gpu part while a new process reads 116).
+    fresh: std.ArrayList(Marks) = .empty,
 
     /// RAM ring: host.bigAllocBytes (1 GiB with 16 GB of RAM or more), far past the L3 (96 MiB
     /// on the Ryzen the 1 GiB was chosen on: the 256 MiB chase row was too noisy as a marker,
@@ -539,6 +544,7 @@ pub const Check = struct {
         gpa.free(self.l1);
         gpa.free(self.ram);
         self.marks.deinit(gpa);
+        self.fresh.deinit(gpa);
         self.* = undefined;
     }
 
@@ -573,14 +579,57 @@ pub const Check = struct {
         try self.marks.append(gpa, .{ .l1_ns = l1_ns, .ram_ns = ram_ns, .fma_tflops = tflops });
     }
 
+    /// Read the marker rows a fresh process wrote with `take` (its stdout) and write them again
+    /// as `cpu,check-fresh,<marker>,<point>`. Returns false, adding nothing, if the text lacks
+    /// any of the three markers.
+    pub fn addFresh(self: *Check, gpa: std.mem.Allocator, out: *std.Io.Writer, point: u32, text: []const u8) !bool {
+        var mk: Marks = .{ .l1_ns = 0, .ram_ns = 0, .fma_tflops = 0 };
+        var rows: [8]report.Row = undefined;
+        var n: usize = 0;
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        while (lines.next()) |line| {
+            var f = std.mem.splitScalar(u8, std.mem.trimEnd(u8, line, "\r"), ',');
+            if (!std.mem.eql(u8, f.next() orelse continue, "cpu")) continue;
+            if (!std.mem.eql(u8, f.next() orelse continue, "check")) continue;
+            const variant = f.next() orelse continue;
+            _ = f.next(); // x: the child's own checkpoint number
+            _ = f.next(); // y
+            const value = std.fmt.parseFloat(f64, f.next() orelse continue) catch continue;
+            const unit = f.next() orelse continue;
+            const ms = std.fmt.parseFloat(f64, f.next() orelse "0") catch 0;
+            if (std.mem.eql(u8, variant, "l1-latency")) mk.l1_ns = value;
+            if (std.mem.eql(u8, variant, "ram-latency")) mk.ram_ns = value;
+            if (std.mem.eql(u8, variant, "fma-per-core")) mk.fma_tflops = value;
+            if (n < rows.len) {
+                rows[n] = .{ .device = "cpu", .probe = "check-fresh", .variant = variant, .x = @floatFromInt(point), .value = value, .unit = unit, .ns = ms * 1e6 };
+                n += 1;
+            }
+        }
+        if (mk.l1_ns <= 0 or mk.ram_ns <= 0 or mk.fma_tflops <= 0) return false;
+        for (rows[0..n]) |r| try report.write(out, r);
+        try self.fresh.append(gpa, mk);
+        return true;
+    }
+
     /// Write `cpu,check,disturbed,0` (1 = some marker moved past the tolerance, 0 = none) and
     /// `cpu,check,worst-move` (the largest move, as a fraction), and say so on stderr.
+    ///
+    /// With fresh-process markers at every checkpoint, those decide: they show whether the
+    /// machine itself changed speed. This process's own markers are then written as
+    /// `worst-move-in-process`, and a move there that the fresh process did not see is reported
+    /// as an after-effect of this run, not as a disturbance.
     pub fn finish(self: *const Check, out: *std.Io.Writer) !bool {
-        const worst = worstMove(self.marks.items);
+        const own = worstMove(self.marks.items);
+        const have_fresh = self.fresh.items.len >= 2 and self.fresh.items.len == self.marks.items.len;
+        const worst = if (have_fresh) worstMove(self.fresh.items) else own;
         const disturbed = worst > disturbed_tolerance;
         try report.write(out, .{ .device = "cpu", .probe = "check", .variant = "worst-move", .x = 0, .value = worst, .unit = "fraction", .ns = 0 });
+        if (have_fresh)
+            try report.write(out, .{ .device = "cpu", .probe = "check", .variant = "worst-move-in-process", .x = 0, .value = own, .unit = "fraction", .ns = 0 });
         try report.write(out, .{ .device = "cpu", .probe = "check", .variant = "disturbed", .x = 0, .value = if (disturbed) 1 else 0, .unit = "flag", .ns = 0 });
-        if (disturbed) report.note("WARNING: this run looks disturbed: a marker moved {d:.0}% between checkpoints (tolerance {d:.0}%); the machine ran at a different speed (other work, or power management: see the system,setting rows)\n", .{ worst * 100, disturbed_tolerance * 100 });
+        if (disturbed) report.note("WARNING: this run looks disturbed: a marker moved {d:.0}% between checkpoints (tolerance {d:.0}%){s}; the machine ran at a different speed (other work, or power management: see the system,setting rows)\n", .{ worst * 100, disturbed_tolerance * 100, if (have_fresh) " in a fresh process" else "" });
+        if (have_fresh and !disturbed and own > disturbed_tolerance)
+            report.note("note: this process's markers moved {d:.0}% while a fresh process held within {d:.0}%: an after-effect of this run's own work (see cpu,check vs cpu,check-fresh rows), not a disturbance\n", .{ own * 100, worst * 100 });
         return disturbed;
     }
 };
@@ -733,4 +782,48 @@ test "cpu check: takes markers at each checkpoint and writes the flag rows" {
         try std.testing.expect(std.mem.find(u8, text, want) != null);
     }
     try std.testing.expect(std.mem.find(u8, text, flag_row) != null);
+}
+
+test "cpu check: fresh-process markers decide the flag; in-process moves are after-effects" {
+    report.progress = false;
+    const gpa = std.testing.allocator;
+    var check = try Check.init(gpa, true);
+    defer check.deinit(gpa);
+    var buf: [8192]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    const steady = Marks{ .l1_ns = 1.2, .ram_ns = 116, .fma_tflops = 0.48 };
+    var after = steady;
+    after.ram_ns = 290; // what the Iris Xe showed in-process after the gpu part
+    try check.marks.appendSlice(gpa, &.{ steady, steady, after });
+    // What `zstrata --marks` prints (header-less, CRLF as on Windows), parsed back.
+    const child = "cpu,check,l1-latency,0,0,1.2000,ns,0.0010,,,,,,,,\r\n" ++
+        "cpu,check,ram-latency,0,0,117.0000,ns,0.1200,,,,,,,,\r\n" ++
+        "cpu,check,fma-per-core,0,0,0.4800,TFLOP/s,0.5000,,,,,,,,\r\n" ++
+        "cpu,check,clock,0,0,4.1000,GHz,0.0000,,,,,,,,\r\n";
+    inline for (0..3) |p| try std.testing.expect(try check.addFresh(gpa, &w, p, child));
+    try std.testing.expectEqual(@as(usize, 3), check.fresh.items.len);
+    try std.testing.expectEqual(@as(f64, 117), check.fresh.items[2].ram_ns);
+    // A child that printed no markers adds nothing.
+    try std.testing.expect(!try check.addFresh(gpa, &w, 3, "gpu: not opened\n"));
+    try std.testing.expectEqual(@as(usize, 3), check.fresh.items.len);
+
+    // The machine held steady, so the run is not disturbed, though this process moved 150%.
+    try std.testing.expect(!try check.finish(&w));
+    const text = w.buffered();
+    inline for (.{ "cpu,check-fresh,ram-latency,2,0,117.0000,ns,0.1200,", "cpu,check-fresh,clock,1,", "cpu,check,worst-move,0,0,0.0000,", "cpu,check,worst-move-in-process,0,0,1.5000,", "cpu,check,disturbed,0,0,0.0000," }) |want| {
+        if (std.mem.find(u8, text, want) == null) {
+            std.debug.print("missing {s} in:\n{s}\n", .{ want, text });
+            return error.TestExpectedEqual;
+        }
+    }
+
+    // The fresh process slowing too means the machine changed: flagged.
+    check.fresh.items[2].fma_tflops = 0.36;
+    w = .fixed(&buf);
+    try std.testing.expect(try check.finish(&w));
+    // Without a fresh set for every checkpoint, the in-process markers decide, as before.
+    _ = check.fresh.pop();
+    w = .fixed(&buf);
+    try std.testing.expect(try check.finish(&w));
+    try std.testing.expect(std.mem.find(u8, w.buffered(), "worst-move-in-process") == null);
 }
