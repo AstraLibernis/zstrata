@@ -60,6 +60,12 @@ marker still drifts up during the gpu and cross parts (+18% to 11x between runs)
 here flag themselves disturbed. Not memory pressure (working set <= 1.7 GB, 4 GB free), not a
 busy thread (4 threads, idle), not system-wide (a fresh process measures 280 ns at once); about
 1 M page faults during the gpu part point at the driver's residency work (TLB shootdowns?).
+Found 2026-12-05 with the extended survey (`system,setting` rows): the Windows power-mode
+slider sets the memory path. Balanced on battery: RAM latency 180-300 ns, jumping both ways
+between checkpoints (so a cpu-only run flags itself at 12-19%), one core 2.77 GHz, 9.4 GB/s
+single-thread. Best performance, same battery: 132 ns steady, 4.1 GHz, 17 GB/s, worst move
+5.9% (clean). VBS/HVCI were on in both. The gpu-part drift has not been re-measured under best
+performance yet: earlier full runs were all Balanced on battery.
 To do: the AMD machine runs the tests and one full run on this
 branch (its measured width may differ from the 64 used for docs/).
 

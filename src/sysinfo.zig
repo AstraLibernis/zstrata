@@ -629,6 +629,9 @@ pub fn settings(io: std.Io, buf: *[16]Setting) []Setting {
         if (pw.on_ac) |ac| add(buf, &n, "on-ac", if (ac) 1 else 0, "flag");
         if (pw.battery_pct) |b| add(buf, &n, "battery", @floatFromInt(b), "%");
         add(buf, &n, "battery-saver", if (pw.saver) 1 else 0, "flag");
+        // The power-mode slider moved this Surface's RAM latency from 132 ns (best performance)
+        // to 180-300 ns and noisy (balanced, on battery), and one core from 4.1 to 2.8 GHz.
+        if (pw.overlay) |o| add(buf, &n, "power-mode", if (std.mem.eql(u8, o, "best power efficiency")) 0 else if (std.mem.eql(u8, o, "balanced")) 1 else if (std.mem.eql(u8, o, "better performance")) 2 else if (std.mem.eql(u8, o, "best performance")) 3 else -1, "0 efficiency 1 balanced 2 better 3 best");
         if (pw.min_pct) |v| add(buf, &n, "processor-min", @floatFromInt(v), "%");
         if (pw.max_pct) |v| add(buf, &n, "processor-max", @floatFromInt(v), "%");
         if (pw.boost) |v| add(buf, &n, "boost-mode", @floatFromInt(v), "code");

@@ -82,7 +82,10 @@ Runs on Linux and Windows from the same source; OS-specific calls sit behind
   turbo, platform profile, transparent huge pages, clocksource, mitigations, amdgpu
   performance level and thermal zones (Linux; the memory modules need root there). Every run
   also writes the numeric ones as `system,setting,...` rows first, so two run files say
-  whether they were taken under the same conditions.
+  whether they were taken under the same conditions. On the Surface the power-mode slider
+  mattered most: on Balanced (battery) RAM latency read 180-300 ns and jumped between
+  checkpoints; on Best performance it read 132 ns steady and one core ran 4.1 GHz instead of
+  2.8. Benchmark with the slider on Best performance (`power-mode` row = 3).
 - **Windows on Intel Xe (Iris Xe):** Intel's driver ships the loader too. What it reports:
   no matrix units (`coop` skips), subgroup widths 8, 16, 32 (the measured choice is 16: 32
   runs out of registers sooner; `alu` and `lanes` compare all three), a 1023 MiB storage range
