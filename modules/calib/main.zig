@@ -7,6 +7,7 @@
 //!   hold1g  touch 1 GiB, hold it 3 s, idle   -> ~1024 MB private + working set, ~0 cores busy
 //!   l3      chase 3 MiB for 3 s (inside L3)   -> cpu-counters: L3 requests ~ loads, L3 hit rate ~100%
 //!   ram     chase 256 MiB for 3 s             -> cpu-counters: L3 requests ~ LLC misses ~ loads, hit ~0%
+//!   stairs  1, 4, 8, 2, 0 busy threads, 750 ms each -> runtimer curves: 5 flat steps in `cores`
 //!   churn   3 s busy on one core, a new thread every 25 ms (120 threads)
 //!                                            -> ~1 core, ~3 s CPU, all of it user. runtimer books
 //!                                               ~1.1 s of it as kernel (docs/HYPOTHESES.md H9);
@@ -47,6 +48,17 @@ pub fn main(init: std.process.Init) !void {
             if (now >= end) break;
             const th = try std.Thread.spawn(.{ .stack_size = 1 << 20 }, spinUntil, .{ io, @min(end, now + slice) });
             th.join();
+        }
+    } else if (std.mem.eql(u8, mode, "stairs")) {
+        // A known shape for runtimer's curve features: 1, 4, 8, then 2 busy threads, 750 ms
+        // each, then 750 ms idle (the cores curve should show 5 flat steps at 1, 4, 8, 2, 0).
+        const steps = [_]usize{ 1, 4, 8, 2, 0 };
+        for (steps) |count| {
+            const end = std.Io.Clock.awake.now(io).nanoseconds + 750 * std.time.ns_per_ms;
+            var t: [8]std.Thread = undefined;
+            for (t[0..count]) |*th| th.* = try std.Thread.spawn(.{ .stack_size = 1 << 20 }, spinUntil, .{ io, end });
+            if (count == 0) try io.sleep(.fromMilliseconds(750), .awake);
+            for (t[0..count]) |th| th.join();
         }
     } else if (std.mem.eql(u8, mode, "hold1g")) {
         const gpa = std.heap.smp_allocator;

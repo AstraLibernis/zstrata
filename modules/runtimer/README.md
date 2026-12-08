@@ -18,6 +18,16 @@ Environment (names kept from jobrun): `JOBRUN_TIMEOUT_MS` (kill the tree after t
 default 100). The JSON fields are listed at the top of `runtimer.cs`; `conditions` is the
 `zstrata-map settings` object (null when zstrata-map.exe is not next to this exe).
 
+**The timeline as data (`curves`).** Besides the averages, the JSON line carries the shape of
+every timeline metric (cores, machine cores, clock, committed and resident memory, GPU) as
+features a program or a model can read without the CSV: start, end, mean, percentiles, the high
+and low with their times, the run cut into at most 12 phases (`flat` at a level, or a `rise` or
+`fall` between two values, with times), and events (`dip`, `spike`, one-sample `blip`). Checked
+against calib's `stairs` load (HYPOTHESES.md H16): five flats at 1, 4, 8, 2, 0 cores, each step
+within one 100 ms sample. `mhz_busy_avg` is the clock the job actually ran at; `mhz_avg` also
+counts idle samples (H15). The sampler runs above normal priority so it keeps its 100 ms pace
+when the job uses every core (H17).
+
 ## Calibration (known loads: `zstrata-calib`; etiquette studies/measurement.md 1c)
 
 | load | expected | recorded (2026-12-08) | after the move into zstrata |

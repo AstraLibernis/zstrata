@@ -9,6 +9,7 @@ An instrument's numbers are trusted only after it has read a load whose answer i
 |---|---|---|
 | `spin1` | one thread busy for 3 s | runtimer ~1 core, ~3 s CPU; cpu-counters the 1-core boost clock (4.19 GHz here) |
 | `spin8` | 8 threads busy for 3 s | runtimer ~8 cores, ~24 s CPU, the all-core clock (3.83 GHz here) |
+| `stairs` | 1, 4, 8, 2, 0 busy threads, 750 ms each | runtimer `curves.cores`: five flats at ~1, 4, 8, 2, 0, each step within one sample (100 ms) of its time (HYPOTHESES.md H16) |
 | `churn` | 3 s busy on one core, a new thread every 25 ms | runtimer ~3 s CPU in total, but ~1.1 s of it booked as kernel (an accounting artifact, HYPOTHESES.md H9); cpu-counters kernel share ~0 (0.4% on 2026-12-08) |
 | `hold1g` | touch 1 GiB, hold 3 s | runtimer ~1,024 MB and ~262,144 page faults; cpu-counters ~1 GB from RAM |
 | `l3` | dependent-load chase over 3 MiB (inside L3) | cpu-counters L3 hit rate ~100% |

@@ -7,13 +7,18 @@ results too. Same layout as the etiquette lab's register.
 
 **Summary (S12, closed 2026-12-08):** every module reads its known loads correctly, before
 and after the fixes. The modules measuring each other found six faults (R1-R6, fixed) and
-fifteen hypotheses. The main results:
+fifteen hypotheses (S13 added H16-H17). The main results:
 1. runtimer's user/kernel split is wrong for short-lived threads; its total is right (H9).
 2. Near a cache's edge, latency depends on which physical pages a buffer gets (H2). fit and
    map now take the median of 3 buffers (H11, H13); the edge stays soft in hardware, and
    code should keep random access well inside a layer (tuning rule at the end).
 3. map's check now catches a disturbance that ends between two readings (R6).
-Open: H14 (map's grid), H15 (runtimer's clock average).
+Open: H14 (map's grid).
+
+**S13 (2026-12-08): runtimer describes its timeline as data.** Its JSON line now carries
+`curves` (per metric: high and low with times, flat/rise/fall phases, dips, spikes and blips)
+and `mhz_busy_avg`. calib's `stairs` load checks the curves (H16); H15 and H17 were found
+and fixed on the way.
 
 Verdicts: **SUPPORTED**, **REFUTED**, **MIXED**, **INCONCLUSIVE**, **OPEN** (not tested yet).
 Machine: Surface Pro 7+ (i5-1135G7, 4 cores / 8 threads, 8 MiB L3, 8 GB), on AC, Best
@@ -69,10 +74,15 @@ performance, hypervisor off; the conditions line of every run said so. Raw data:
   Take the median over several buffers (fit now does) or several runs.
 - **The disturbance check now catches a disturbance that ends between two readings** (R6).
   Before, such a run was passed as clean.
+- **Read runtimer's `curves` instead of the timeline CSV** when a run's shape matters
+  (ramps, plateaus, dips): they are steady to within one sample (H16). Use `mhz_busy_avg`,
+  not `mhz_avg`, for the clock a job ran at (H15).
 - **Don't run anything heavy beside a measurement**, including our own builds: H3 and H4 were
   both caused by that.
 | H14 | fit's edges read from map's CSV disagree with fit's quick check because map's sweep steps 1.5x and 2x and never measures at the caches' own sizes (no 1280 KiB or 8 MiB point; fit adds both and steps 2^(1/4)), so the edge can only land on map's coarse grid (prediction: adding the label sizes and quarter-octave steps inside the band makes the two agree) | not run (stopping rule) | | OPEN |
-| H15 | runtimer's `mhz_avg` is the machine's clock averaged over every sample, idle ones included, so a mostly idle program shows a low clock (hold1g: 1737 MHz) that says nothing about the speed it ran at (prediction: weighting each sample by the job's busy cores gives ~4.1 GHz for hold1g and leaves spin1/spin8 unchanged) | not run (stopping rule) | | OPEN |
+| H15 | runtimer's `mhz_avg` is the machine's clock averaged over every sample, idle ones included, so a mostly idle program shows a low clock (hold1g: 1737 MHz) that says nothing about the speed it ran at (prediction: weighting each sample by the job's busy cores gives ~4.1 GHz for hold1g and leaves spin1/spin8 unchanged) | runtimer's new `mhz_busy_avg` on hold1g, spin1, spin8 | hold1g: mhz_avg 1679, **mhz_busy_avg 4021**; spin1 4129 / 4128; spin8 3830 / 3830 | SUPPORTED: runtimer reports both |
+| H16 | runtimer can describe a run's timeline as data a program can read: per metric the start, end, mean, percentiles, high and low with times, at most 12 phases (flat / rise / fall) and events (prediction: calib `stairs`, 1-4-8-2-0 threads for 750 ms each, reads as flats at 1, 4, 8, 2, 0, each step within one sample of its time) | 3 runs of `stairs` after each change, nothing else running | first version (RDP on the raw samples): 1, 4, 2, 0 right in all runs, but the 8-thread level broke into pieces (H17), and in 2 of 3 runs one noisy sample (4.44 cores) split the 4-level into a rise and a slow fall. That sample is real: Windows books CPU in 15.6 ms ticks per thread, so 4 threads in a 100 ms sample can read ~0.5 cores off. **Phases now come from a median-of-3 copy** (a lone sample becomes a `blip` event, a step stays sharp): 3 of 3 runs give five flats at 0.98-0.99 / 3.97-4.05 / 7.89-7.99 / 1.98 / 0.00-0.05, steps within one sample. hold1g: memory one flat at 1028 MB | SUPPORTED |
+| H17 | at full load (8 busy threads on 8 logical cores) runtimer's own sampler waits behind the job, so its 100 ms samples stretch to 160-195 ms and the curve there is coarse (prediction: running the sampler thread above normal priority brings spin8 back to ~30 samples in 3 s without changing job_cores_avg) | spin8 x3, stairs x3 | before: spin8 17 samples in 3 s. **After: 29-30 samples, job_cores_avg 7.84-7.90** (was 7.82); the 8-thread level of stairs is one flat in 3 of 3 runs | SUPPORTED: the sampler runs above normal |
 
 ## Final run-down (after every fix above)
 

@@ -271,6 +271,19 @@ pages, no policy changes for the sake of a probe).
 get fixed or written up before stopping; new *hypotheses* found in it are written into
 HYPOTHESES.md as OPEN, with a prediction, and left for a later session, not chased now.
 
+## S13 runtimer's timeline as data (branch `windows`, 2026-12-08)
+**Owner:** runtimer's JSON line should carry the shape of a run (highs, lows, steps, dips) as
+data that a program or a model can read, not only averages or a CSV to eyeball. No charts.
+
+- [x] `curves` in the JSON line: per metric, stats, high and low with times, phases and events.
+- [x] A known shape to check it: calib `stairs` (1, 4, 8, 2, 0 threads, 750 ms each).
+- [x] H15 (busy-weighted clock), H16 (curves read stairs right), H17 (sampler starved at full
+      load): all SUPPORTED, fixes in.
+- [x] Document the fields (runtimer.cs header, runtimer and calib READMEs), commit.
+
+**Stopping point:** stairs reads as five flats in 3 of 3 runs. Not chased now: curves on a real
+workload (etiquette's queries), and the same features for cpu-counters' timeline.
+
 ## Later (not started)
 - Run the new rows on Linux (lds4, mem4, wait, batch, spawn-join-1mib, roundtrip splits have
   Windows numbers only)
