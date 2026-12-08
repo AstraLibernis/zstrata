@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>zstrata: what we measure and where we stand</title>
+<meta name="claude:search" content="A one-page status report for the zstrata measurement suite. It shows what each instrument measures, timelines of busy cores for five weather-data programs, how much of each run uses one core, whether the instruments agree, and a verdict for every hypothesis tested so far. Charts with hover values and a light and dark toggle.">
+<style>
+.viz-root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface-1: #ffffff;
+  --text-primary: #191919; --text-secondary: #666666;
+  --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,0.10);
+  --wash: #f0f0f0;
+  --s-cc: #257de0; --s-rt100: #f47230; --s-rt25: #00b894;
+  --seq-dark: #1b64be; --seq-light: #84b9f3;
+  --good: #0aac23; --warning: #fbb315; --serious: #f18a59; --neutral: #8a8a8a;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface-1: #191919;
+    --text-primary: #efefef; --text-secondary: #9c9c9c;
+    --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
+    --wash: #242424;
+    --s-cc: #338ced; --s-rt100: #e76624; --s-rt25: #00a888;
+    --seq-dark: #338ced; --seq-light: #1757ac;
+  }
+}
+:root[data-theme="dark"] .viz-root {
+  color-scheme: dark;
+  --page: #0b0b0b; --surface-1: #191919;
+  --text-primary: #efefef; --text-secondary: #9c9c9c;
+  --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
+  --wash: #242424;
+  --s-cc: #338ced; --s-rt100: #e76624; --s-rt25: #00a888;
+  --seq-dark: #338ced; --seq-light: #1757ac;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.viz-root { background: var(--page); color: var(--text-primary); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; padding: 28px 20px 60px; min-height: 100vh; }
+main { max-width: 1040px; margin: 0 auto; }
+h1 { font-size: 24px; margin: 0 0 4px; font-weight: 600; }
+h2 { font-size: 17px; margin: 0 0 4px; font-weight: 600; }
+.sub { color: var(--text-secondary); margin: 0 0 18px; }
+section { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 18px 20px; margin: 16px 0; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.kpi { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+.kpi .l { color: var(--text-secondary); font-size: 13px; }
+.kpi .v { font-size: 26px; font-weight: 600; }
+.kpi .d { color: var(--text-secondary); font-size: 12px; }
+.mods { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; margin-top: 10px; }
+.mod { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+.mod b { display: block; }
+.mod span { color: var(--text-secondary); font-size: 13px; }
+.mod i { font-style: normal; font-size: 12px; color: var(--text-secondary); display: block; margin-top: 4px; }
+.legend { display: flex; flex-wrap: wrap; gap: 16px; color: var(--text-secondary); font-size: 13px; margin: 8px 0 4px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.sw { width: 18px; height: 3px; border-radius: 2px; display: inline-block; }
+.sw.box { height: 12px; width: 12px; border-radius: 3px; }
+.sw.dot { width: 10px; height: 10px; border-radius: 50%; }
+svg { display: block; width: 100%; height: auto; overflow: visible; }
+svg text { fill: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+svg .t1 { fill: var(--text-primary); font-size: 12px; }
+.panel-title { font-weight: 600; margin: 14px 0 0; display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.panel-title small { font-weight: 400; color: var(--text-secondary); }
+.note { color: var(--text-secondary); font-size: 13px; margin: 6px 0 0; }
+.tip { position: fixed; pointer-events: none; background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; font-size: 12px; box-shadow: 0 4px 14px rgba(0,0,0,.15); display: none; z-index: 10; white-space: nowrap; }
+.tip b { font-weight: 600; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; margin-top: 8px; }
+th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--grid); }
+th { color: var(--text-secondary); font-weight: 500; }
+td.n, th.n { text-align: right; }
+details summary { cursor: pointer; color: var(--text-secondary); font-size: 13px; margin-top: 8px; }
+.reg { display: grid; grid-template-columns: repeat(auto-fill, minmax(235px, 1fr)); gap: 8px; margin-top: 10px; }
+.h { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 13px; }
+.h .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 3px; }
+.chip { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; padding: 1px 7px 1px 5px; border-radius: 10px; color: #0b0b0b; }
+.chip.SUPPORTED { background: var(--good); color: #fff; }
+.chip.MIXED { background: var(--warning); }
+.chip.REFUTED { background: var(--serious); }
+.chip.OPEN, .chip.CLOSED { background: var(--wash); color: var(--text-primary); border: 1px solid var(--border); }
+.rules { margin: 8px 0 0; padding-left: 20px; }
+.rules li { margin: 4px 0; }
+.toggle { float: right; font: inherit; font-size: 12px; background: var(--wash); color: var(--text-primary); border: 1px solid var(--border); border-radius: 6px; padding: 3px 9px; cursor: pointer; }
+</style>
+</head>
+<body>
+<div class="viz-root">
+<main>
+<button class="toggle" id="theme">Light / dark</button>
+<h1>zstrata: what we measure, and where we stand</h1>
+<p class="sub">8 December 2026 · Surface Pro 7+ (i5-1135G7: 4 cores / 8 threads, 8 MiB L3, 8 GB), on AC, best performance</p>
+
+<div class="kpis">
+  <div class="kpi"><div class="l">Runs checked by the referee</div><div class="v">70 / 70</div><div class="d">correct answers in every H19 run</div></div>
+  <div class="kpi"><div class="l">Hypotheses tested</div><div class="v">19 of 23</div><div class="d">9 supported · 6 refuted · 3 mixed · 1 closed</div></div>
+  <div class="kpi"><div class="l">Still open</div><div class="v">4</div><div class="d">H20–H23</div></div>
+  <div class="kpi"><div class="l">Faults found and fixed</div><div class="v">8</div><div class="d">R1–R8; R8 found today</div></div>
+</div>
+
+<section>
+  <h2>What we are measuring</h2>
+  <p class="sub" style="margin:0">One suite of instruments for one question: <em>where does a program's time go on this machine, and why?</em> First each instrument reads known loads (calib); then they measure each other; every disagreement becomes a hypothesis.</p>
+  <div class="mods">
+    <div class="mod"><b>map</b><span>The machine itself: arithmetic speed, cache and RAM latency as buffer size grows, bandwidth.</span><i>answers: how fast is each memory layer?</i></div>
+    <div class="mod"><b>fit / fit.dll</b><span>Where the cache edges are (L1 48 KiB, L2 1280 KiB, L3 ~5.8 MiB) and how big a table may be to stay in a layer.</span><i>answers: will my structure fit in L2?</i></div>
+    <div class="mod"><b>cpu-counters</b><span>Hardware counters per function and over time in 10 ms bins: cycles, IPC, L3 and RAM traffic, branch misses, kernel share.</span><i>answers: what is the CPU actually doing?</i></div>
+    <div class="mod"><b>runtimer</b><span>A job from outside: wall time, CPU, memory, I/O, GPU, clock, sampled every 100 ms (or 25 ms).</span><i>answers: how long, how many cores, how much memory?</i></div>
+    <div class="mod"><b>curves</b><span>Shared library: turns any timeline into data: phases (flat / rise / fall), dips, spikes, blips.</span><i>answers: what shape did the run have?</i></div>
+    <div class="mod"><b>calib</b><span>Known loads with known answers: spin, L3 chase, RAM chase, stairs (1-4-8-2-0 threads), phases.</span><i>answers: does each instrument read the truth?</i></div>
+    <div class="mod"><b>chase + cpuid</b><span>The one pointer-chase and cache-size source shared by map, fit, calib and the GPU probe.</span><i>one implementation per job (S14 rule)</i></div>
+    <div class="mod"><b>gpu</b><span>GPU probes, packaged separately.</span><i>not part of today's runs</i></div>
+  </div>
+</section>
+
+<section>
+  <h2>What a real program looks like over time</h2>
+  <p class="sub" style="margin:0">Cores busy during one run of each correct Level 4 weather program (1.3 GB NOAA CSV, file in cache). Every panel has a 0–8 core scale; the time axes differ.</p>
+  <div class="legend">
+    <span><i class="sw" style="background:var(--s-cc)"></i>cpu-counters, 10 ms bins</span>
+    <span><i class="sw" style="background:var(--s-rt100)"></i>runtimer's curve, 100 ms samples (a separate run)</span>
+    <span><i class="sw box" style="background:var(--wash);border:1px solid var(--border)"></i>one core busy</span>
+  </div>
+  <div id="timelines"></div>
+  <p class="note">The blue line shows short phases the orange one misses. For Zig, the ticks above the panel are the program's own stage clock, and they fall on cpu-counters' phase edges within one 10 ms bin (H19). runtimer's 100 ms curve reads Zig as one rise and one fall.</p>
+</section>
+
+<section>
+  <h2>How much of each run uses one core</h2>
+  <p class="sub" style="margin:0">From the same cpu-counters runs: time with ≥ 1.5 cores busy vs one core.</p>
+  <div class="legend">
+    <span><i class="sw box" style="background:var(--seq-dark)"></i>parallel</span>
+    <span><i class="sw box" style="background:var(--seq-light)"></i>one core</span>
+  </div>
+  <div id="split"></div>
+  <p class="note">Zig's one-core time is start-up, a ~20 ms merge and the OS freeing 0.8 GB at exit (90% kernel). Both Rust programs end with a long single-threaded tail <em>in their own code</em>: the largest remaining gain for Rust.</p>
+</section>
+
+<section>
+  <h2>Do the instruments agree?</h2>
+  <p class="sub" style="margin:0">Median wall time per program: runtimer at 100 ms and 25 ms, compared with cpu-counters (3 runs each; 2 disturbed cpu-counters runs left out).</p>
+  <div class="legend">
+    <span><i class="sw dot" style="background:var(--s-rt100)"></i>runtimer 100 ms</span>
+    <span><i class="sw dot" style="background:var(--s-rt25)"></i>runtimer 25 ms</span>
+    <span><i class="sw" style="background:var(--text-secondary);width:2px;height:12px"></i>cpu-counters (0%)</span>
+  </div>
+  <div id="agree"></div>
+  <details><summary>Table view</summary><div id="agree-table"></div></details>
+  <p class="note">Within a few percent where conditions matched. Rust first is off for a different reason: under runtimer it ran right after ~70 s of all-core DuckDB runs, and the machine had slowed (next chart).</p>
+</section>
+
+<section>
+  <h2>Found on the way: the clock after a minute of full load (H23)</h2>
+  <p class="sub" style="margin:0">Rust first try, clock while it ran (GHz).</p>
+  <div class="legend">
+    <span><i class="sw" style="background:var(--s-rt100)"></i>run right after 10 DuckDB runs (runtimer's curve)</span>
+    <span><i class="sw" style="background:var(--s-cc)"></i>run after 4 DuckDB runs (cpu-counters)</span>
+  </div>
+  <div id="clock"></div>
+  <p class="note">The clock fell from 3.9 to 2.4 GHz during the run, and that run took 2.7 s instead of 1.9 s. Benchmark order matters: leave idle time between heavy programs. The cause (power budget or heat) is still open.</p>
+</section>
+
+<section>
+  <h2>The register: every question asked so far</h2>
+  <div class="legend">
+    <span><i class="chip SUPPORTED">✓ supported</i></span>
+    <span><i class="chip MIXED">◐ mixed</i></span>
+    <span><i class="chip REFUTED">✕ refuted</i></span>
+    <span><i class="chip OPEN">○ open / closed</i></span>
+  </div>
+  <div class="reg" id="reg"></div>
+</section>
+
+<section>
+  <h2>What this means in practice</h2>
+  <ul class="rules">
+    <li><b>For runs under ~2 s, read phases from cpu-counters' 10 ms bins.</b> runtimer at 100 ms misses anything shorter than ~200 ms, and at 25 ms it is mostly accounting noise (H19).</li>
+    <li><b>runtimer's total CPU is right; its user/kernel split is not</b> for short-lived threads. Use cpu-counters' kernel share (H9).</li>
+    <li><b>A latency reading near a cache edge measures one random page placement.</b> Take the median of several buffers, as fit and map now do (H2, H11, H13).</li>
+    <li><b>Use runtimer's <code>mhz_busy_avg</code></b> for the clock a job ran at, not <code>mhz_avg</code> (H15).</li>
+    <li><b>Nothing heavy beside a measurement</b>, our own builds included (H3, H4), and <b>idle time between heavy programs</b> (H23).</li>
+    <li><b>Next:</b> curve features collapse on long runs with many phases: DuckDB's 6.4 s reads as one flat (H22, fix proposed). The L3 edge stays soft (H20), and the clock slides during RAM-bound work (H21, needs a settings change).</li>
+  </ul>
+</section>
+</main>
+<div class="tip" id="tip"></div>
+</div>
+<script>
+const DATA = {"progs": [{"key": "zig-exp02", "label": "Zig exp02", "cc_run": 3, "cores": [[0, 0.33], [10, 0.83], [20, 0.99], [30, 0.99], [40, 2.52], [50, 6.49], [60, 1.49], [70, 2.44], [80, 3.68], [90, 4.92], [100, 5.79], [110, 6.66], [120, 7.03], [130, 6.95], [140, 6.9], [150, 6.99], [160, 6.95], [170, 6.82], [180, 7.07], [190, 7.03], [200, 6.82], [210, 5.58], [220, 6.49], [230, 6.74], [240, 6.41], [250, 6.78], [260, 6.9], [270, 6.99], [280, 7.07], [290, 7.94], [300, 8.02], [310, 7.94], [320, 7.85], [330, 7.9], [340, 8.06], [350, 7.65], [360, 7.77], [370, 7.85], [380, 7.94], [390, 7.77], [400, 7.85], [410, 7.85], [420, 7.94], [430, 7.98], [440, 7.98], [450, 7.44], [460, 7.9], [470, 7.65], [480, 7.07], [490, 7.57], [500, 7.36], [510, 7.61], [520, 7.52], [530, 7.69], [540, 7.81], [550, 7.94], [560, 7.94], [570, 7.94], [580, 7.61], [590, 7.9], [600, 8.06], [610, 7.44], [620, 7.81], [630, 6.28], [640, 5.21], [650, 4.51], [660, 3.31], [670, 3.02], [680, 1.9], [690, 5.71], [700, 7.98], [710, 7.94], [720, 7.94], [730, 7.9], [740, 7.94], [750, 4.46], [760, 0.99], [770, 0.99], [780, 0.99], [790, 1.05]], "rt100": [[111, 3.52], [614, 6.91], [614, 6.91], [804, 4.93]], "one_ms": 90, "par_ms": 710, "walls": {"rt100": {"median": 873, "runs": [866, 886, 873]}, "rt25": {"median": 810, "runs": [810, 823, 772]}, "cc": {"median": 806.0, "runs": [812.0, 800.0]}}}, {"key": "go-exp03", "label": "Go exp03", "cc_run": 2, "cores": [[0, 0.25], [10, 0.74], [20, 1.28], [30, 1.32], [40, 1.7], [50, 1.24], [60, 1.45], [70, 1.61], [80, 1.07], [90, 0.99], [100, 3.02], [110, 5.25], [120, 2.27], [130, 2.6], [140, 3.51], [150, 4.05], [160, 5.04], [170, 5.58], [180, 6.08], [190, 6.95], [200, 7.65], [210, 7.98], [220, 7.98], [230, 7.94], [240, 7.98], [250, 8.02], [260, 8.06], [270, 7.94], [280, 7.94], [290, 7.98], [300, 7.44], [310, 7.98], [320, 8.02], [330, 7.9], [340, 7.61], [350, 7.98], [360, 7.85], [370, 7.11], [380, 7.9], [390, 7.98], [400, 8.14], [410, 7.94], [420, 7.9], [430, 7.98], [440, 7.98], [450, 7.94], [460, 7.94], [470, 8.02], [480, 7.81], [490, 7.94], [500, 7.94], [510, 8.02], [520, 7.94], [530, 7.57], [540, 6.78], [550, 7.98], [560, 7.94], [570, 7.9], [580, 7.98], [590, 7.98], [600, 7.57], [610, 7.44], [620, 7.65], [630, 7.98], [640, 7.65], [650, 7.94], [660, 7.94], [670, 7.85], [680, 7.94], [690, 7.98], [700, 7.94], [710, 7.98], [720, 7.9], [730, 7.98], [740, 7.94], [750, 7.94], [760, 7.9], [770, 7.85], [780, 7.32], [790, 7.61], [800, 7.77], [810, 7.77], [820, 7.69], [830, 7.94], [840, 8.02], [850, 7.77], [860, 7.52], [870, 7.98], [880, 7.94], [890, 7.65], [900, 7.03], [910, 7.03], [920, 6.41], [930, 5.95], [940, 5.13], [950, 4.09], [960, 2.98], [970, 1.98], [980, 1.36], [990, 4.75], [1000, 8.06], [1010, 7.94], [1020, 7.77], [1030, 7.98], [1040, 7.57], [1050, 4.42], [1060, 0.95], [1070, 1.07], [1080, 0.99], [1090, 1.03], [1100, 0.99], [1110, 0.99], [1120, 0.99], [1130, 1.02]], "rt100": [[108, 1.74], [311, 7.56], [311, 7.56], [1111, 3.94]], "one_ms": 170, "par_ms": 970, "walls": {"rt100": {"median": 1150, "runs": [1142, 1154, 1150]}, "rt25": {"median": 1171, "runs": [1170, 1171, 1176]}, "cc": {"median": 1143.0, "runs": [1144.0, 1142.0]}}}, {"key": "rust-tuned", "label": "Rust tuned", "cc_run": 2, "cores": [[0, 0.29], [10, 0.74], [20, 1.03], [30, 0.99], [40, 0.99], [50, 1.03], [60, 5.54], [70, 5.42], [80, 5.75], [90, 6.28], [100, 7.9], [110, 7.85], [120, 7.77], [130, 7.94], [140, 7.57], [150, 8.02], [160, 7.94], [170, 7.81], [180, 7.94], [190, 7.94], [200, 7.52], [210, 7.65], [220, 7.69], [230, 7.9], [240, 7.85], [250, 6.9], [260, 5.42], [270, 6.53], [280, 7.85], [290, 7.98], [300, 7.85], [310, 7.94], [320, 7.98], [330, 7.98], [340, 7.98], [350, 8.02], [360, 7.94], [370, 7.77], [380, 7.94], [390, 8.02], [400, 8.02], [410, 7.94], [420, 8.06], [430, 7.81], [440, 6.33], [450, 6.57], [460, 7.19], [470, 7.48], [480, 7.98], [490, 8.02], [500, 7.9], [510, 8.02], [520, 7.94], [530, 7.98], [540, 7.94], [550, 8.02], [560, 8.02], [570, 7.9], [580, 7.98], [590, 8.02], [600, 7.94], [610, 7.98], [620, 7.98], [630, 7.11], [640, 6.12], [650, 6.53], [660, 7.07], [670, 7.57], [680, 7.98], [690, 8.02], [700, 7.98], [710, 7.9], [720, 8.02], [730, 7.94], [740, 8.02], [750, 7.98], [760, 8.02], [770, 7.65], [780, 7.85], [790, 7.98], [800, 7.9], [810, 7.61], [820, 7.23], [830, 7.85], [840, 7.94], [850, 7.98], [860, 8.06], [870, 7.81], [880, 7.23], [890, 6.9], [900, 6.99], [910, 6.95], [920, 6.95], [930, 6.99], [940, 6.99], [950, 7.07], [960, 6.53], [970, 6.9], [980, 6.95], [990, 6.12], [1000, 5.08], [1010, 4.84], [1020, 2.4], [1030, 1.12], [1040, 0.99], [1050, 1.03], [1060, 0.99], [1070, 0.99], [1080, 0.99], [1090, 0.99], [1100, 0.99], [1110, 1.03], [1120, 0.99], [1130, 0.99], [1140, 0.99], [1150, 0.99], [1160, 0.99], [1170, 0.99], [1180, 1.03], [1190, 0.99], [1200, 0.99], [1210, 0.99], [1220, 0.99], [1230, 0.99], [1240, 0.99], [1250, 1.03], [1260, 0.99], [1270, 0.99], [1280, 0.99], [1290, 1.03], [1300, 0.99], [1310, 0.99], [1320, 0.99], [1330, 0.99], [1340, 0.99], [1350, 0.99], [1360, 1.03], [1370, 0.99], [1380, 0.99], [1390, 0.99], [1400, 0.99], [1410, 0.99], [1420, 0.99], [1430, 0.99], [1440, 0.99], [1450, 0.99], [1460, 1.03]], "rt100": [[100, 2.5], [714, 7.81], [714, 7.81], [1108, 1.01], [1108, 1.04], [1408, 1.04]], "one_ms": 500, "par_ms": 970, "walls": {"rt100": {"median": 1461, "runs": [1455, 1492, 1461]}, "rt25": {"median": 1484, "runs": [1489, 1476, 1484]}, "cc": {"median": 1469.0, "runs": [1501.0, 1466.0, 1469.0]}}}, {"key": "rust-first", "label": "Rust first try", "cc_run": 2, "cores": [[0, 0.25], [10, 0.83], [20, 1.03], [30, 0.99], [40, 0.99], [50, 0.99], [60, 1.9], [70, 7.28], [80, 5.46], [90, 6.16], [100, 7.85], [110, 7.98], [120, 7.98], [130, 7.98], [140, 7.9], [150, 7.69], [160, 7.94], [170, 8.02], [180, 7.98], [190, 7.94], [200, 7.98], [210, 7.94], [220, 7.94], [230, 8.02], [240, 7.98], [250, 7.98], [260, 7.94], [270, 7.94], [280, 7.94], [290, 7.48], [300, 7.32], [310, 7.94], [320, 7.94], [330, 8.02], [340, 8.02], [350, 7.94], [360, 7.85], [370, 7.98], [380, 7.98], [390, 7.98], [400, 7.98], [410, 8.06], [420, 7.94], [430, 7.98], [440, 7.9], [450, 7.98], [460, 7.94], [470, 7.81], [480, 8.02], [490, 7.98], [500, 7.69], [510, 7.65], [520, 6.82], [530, 6.99], [540, 6.95], [550, 7.69], [560, 8.06], [570, 7.98], [580, 8.02], [590, 7.98], [600, 7.98], [610, 7.94], [620, 7.94], [630, 8.06], [640, 7.94], [650, 7.94], [660, 7.98], [670, 7.57], [680, 6.57], [690, 7.9], [700, 7.94], [710, 7.73], [720, 7.77], [730, 7.65], [740, 8.02], [750, 7.4], [760, 6.82], [770, 6.16], [780, 6.45], [790, 7.11], [800, 7.9], [810, 7.98], [820, 7.98], [830, 8.02], [840, 7.98], [850, 7.94], [860, 7.98], [870, 7.94], [880, 7.98], [890, 7.98], [900, 7.98], [910, 7.94], [920, 8.02], [930, 7.94], [940, 7.98], [950, 7.94], [960, 7.98], [970, 7.94], [980, 7.65], [990, 6.82], [1000, 7.11], [1010, 8.06], [1020, 7.57], [1030, 6.95], [1040, 6.9], [1050, 6.9], [1060, 6.99], [1070, 6.99], [1080, 7.03], [1090, 6.95], [1100, 7.07], [1110, 6.95], [1120, 6.95], [1130, 6.95], [1140, 6.95], [1150, 6.99], [1160, 6.99], [1170, 7.11], [1180, 6.99], [1190, 6.7], [1200, 5.91], [1210, 5.46], [1220, 4.01], [1230, 1.74], [1240, 0.99], [1250, 0.99], [1260, 0.99], [1270, 0.99], [1280, 0.99], [1290, 0.99], [1300, 0.99], [1310, 1.03], [1320, 0.99], [1330, 0.99], [1340, 0.99], [1350, 0.99], [1360, 0.99], [1370, 1.03], [1380, 0.99], [1390, 0.99], [1400, 0.99], [1410, 0.99], [1420, 0.99], [1430, 0.99], [1440, 1.03], [1450, 0.99], [1460, 0.99], [1470, 0.99], [1480, 0.99], [1490, 0.99], [1500, 0.99], [1510, 1.03], [1520, 0.99], [1530, 0.99], [1540, 0.99], [1550, 0.99], [1560, 0.99], [1570, 0.99], [1580, 1.03], [1590, 0.99], [1600, 0.99], [1610, 0.99], [1620, 0.99], [1630, 0.99], [1640, 0.99], [1650, 0.99], [1660, 1.03], [1670, 0.99], [1680, 0.99], [1690, 0.99], [1700, 0.99], [1710, 0.99], [1720, 0.99], [1730, 0.99], [1740, 0.99], [1750, 0.99], [1760, 1.03], [1770, 0.99], [1780, 0.99], [1790, 0.99], [1800, 0.99], [1810, 0.99], [1820, 0.99], [1830, 1.03], [1840, 0.99], [1850, 0.99], [1860, 0.99], [1870, 0.99], [1880, 0.99], [1890, 0.99], [1900, 1.03], [1910, 0.99], [1920, 0.99], [1930, 1.06]], "rt100": [[103, 3.79], [1002, 7.81], [1002, 7.81], [1508, 1.0], [1508, 1.0], [2301, 1.0]], "one_ms": 760, "par_ms": 1180, "walls": {"rt100": {"median": 2444, "runs": [2381, 2711, 2444]}, "rt25": {"median": 2659, "runs": [2679, 2601, 2659]}, "cc": {"median": 2076.0, "runs": [2076.0, 1942.0, 2109.0]}}}, {"key": "duckdb-exp05", "label": "DuckDB exp05", "cc_run": 1, "cores": [[0, 0.29], [10, 0.54], [20, 0.7], [30, 0.87], [40, 1.36], [50, 0.99], [60, 0.99], [70, 1.07], [80, 0.0], [90, 0.0], [100, 0.04], [110, 0.0], [120, 1.03], [130, 2.03], [140, 1.36], [150, 0.99], [160, 0.99], [170, 0.58], [180, 0.0], [190, 0.0], [200, 0.04], [210, 0.0], [220, 0.04], [230, 0.04], [240, 0.0], [250, 0.04], [260, 0.7], [270, 2.77], [280, 2.98], [290, 3.02], [300, 3.02], [310, 4.63], [320, 7.19], [330, 6.66], [340, 6.74], [350, 7.69], [360, 7.85], [370, 8.02], [380, 7.98], [390, 7.94], [400, 7.98], [410, 8.06], [420, 7.32], [430, 4.34], [440, 3.93], [450, 3.89], [460, 3.02], [470, 4.09], [480, 3.89], [490, 3.89], [500, 3.97], [510, 4.42], [520, 7.07], [530, 7.98], [540, 8.06], [550, 7.98], [560, 7.94], [570, 6.99], [580, 4.46], [590, 5.08], [600, 7.65], [610, 7.48], [620, 8.02], [630, 6.66], [640, 6.61], [650, 7.44], [660, 7.81], [670, 7.61], [680, 7.69], [690, 7.77], [700, 7.85], [710, 7.23], [720, 5.75], [730, 8.02], [740, 7.94], [750, 7.98], [760, 5.29], [770, 7.03], [780, 7.85], [790, 7.98], [800, 8.1], [810, 7.94], [820, 7.98], [830, 7.9], [840, 6.53], [850, 7.11], [860, 7.81], [870, 7.94], [880, 7.19], [890, 5.46], [900, 7.94], [910, 7.94], [920, 7.94], [930, 8.02], [940, 8.02], [950, 8.02], [960, 7.94], [970, 5.79], [980, 6.95], [990, 7.9], [1000, 7.61], [1010, 7.77], [1020, 5.21], [1030, 7.9], [1040, 8.06], [1050, 7.85], [1060, 7.9], [1070, 7.85], [1080, 7.85], [1090, 7.36], [1100, 4.13], [1110, 5.13], [1120, 7.9], [1130, 7.57], [1140, 5.25], [1150, 3.97], [1160, 4.05], [1170, 3.97], [1180, 3.93], [1190, 4.01], [1200, 3.72], [1210, 3.06], [1220, 5.79], [1230, 7.98], [1240, 7.9], [1250, 8.02], [1260, 8.02], [1270, 7.94], [1280, 7.94], [1290, 7.94], [1300, 8.02], [1310, 7.94], [1320, 6.57], [1330, 4.88], [1340, 4.96], [1350, 7.36], [1360, 7.9], [1370, 8.1], [1380, 7.94], [1390, 7.9], [1400, 7.69], [1410, 8.02], [1420, 7.94], [1430, 7.9], [1440, 7.94], [1450, 7.65], [1460, 5.29], [1470, 5.54], [1480, 7.94], [1490, 7.98], [1500, 7.94], [1510, 7.98], [1520, 7.77], [1530, 7.9], [1540, 8.06], [1550, 7.94], [1560, 8.02], [1570, 7.94], [1580, 6.74], [1590, 6.37], [1600, 5.0], [1610, 4.05], [1620, 6.57], [1630, 7.98], [1640, 7.81], [1650, 7.9], [1660, 7.11], [1670, 7.85], [1680, 7.48], [1690, 5.25], [1700, 4.67], [1710, 4.01], [1720, 3.1], [1730, 0.83], [1740, 0.0], [1750, 0.25], [1760, 1.82], [1770, 5.75], [1780, 8.02], [1790, 8.02], [1800, 7.94], [1810, 7.94], [1820, 7.98], [1830, 7.9], [1840, 7.98], [1850, 7.94], [1860, 8.02], [1870, 7.94], [1880, 6.53], [1890, 2.77], [1900, 3.97], [1910, 4.13], [1920, 3.93], [1930, 4.01], [1940, 4.01], [1950, 4.01], [1960, 5.95], [1970, 7.94], [1980, 7.28], [1990, 5.46], [2000, 7.9], [2010, 8.02], [2020, 8.02], [2030, 7.98], [2040, 7.98], [2050, 7.81], [2060, 7.94], [2070, 7.94], [2080, 5.54], [2090, 4.05], [2100, 4.13], [2110, 3.02], [2120, 6.74], [2130, 8.02], [2140, 8.02], [2150, 7.94], [2160, 7.94], [2170, 7.94], [2180, 8.02], [2190, 7.98], [2200, 8.02], [2210, 8.02], [2220, 7.9], [2230, 5.58], [2240, 5.33], [2250, 5.83], [2260, 8.02], [2270, 7.98], [2280, 7.9], [2290, 8.02], [2300, 7.85], [2310, 8.06], [2320, 7.94], [2330, 7.98], [2340, 7.98], [2350, 6.12], [2360, 7.77], [2370, 6.45], [2380, 6.33], [2390, 7.98], [2400, 8.02], [2410, 7.98], [2420, 7.94], [2430, 7.98], [2440, 7.94], [2450, 7.98], [2460, 7.69], [2470, 7.52], [2480, 6.57], [2490, 7.98], [2500, 6.37], [2510, 6.41], [2520, 7.73], [2530, 7.94], [2540, 7.98], [2550, 7.98], [2560, 7.98], [2570, 7.98], [2580, 8.02], [2590, 8.02], [2600, 6.33], [2610, 6.61], [2620, 7.77], [2630, 7.11], [2640, 5.29], [2650, 7.4], [2660, 7.77], [2670, 7.57], [2680, 7.77], [2690, 7.73], [2700, 7.81], [2710, 7.52], [2720, 6.9], [2730, 7.03], [2740, 7.94], [2750, 7.98], [2760, 7.94], [2770, 6.74], [2780, 7.94], [2790, 7.94], [2800, 7.81], [2810, 7.94], [2820, 7.81], [2830, 8.02], [2840, 7.94], [2850, 6.33], [2860, 6.9], [2870, 7.98], [2880, 7.77], [2890, 7.61], [2900, 5.0], [2910, 7.9], [2920, 8.02], [2930, 7.98], [2940, 7.94], [2950, 7.94], [2960, 8.02], [2970, 7.77], [2980, 6.78], [2990, 5.08], [3000, 4.75], [3010, 2.98], [3020, 1.12], [3030, 0.99], [3040, 0.99], [3050, 6.33], [3060, 7.85], [3070, 7.85], [3080, 7.94], [3090, 7.94], [3100, 7.9], [3110, 7.98], [3120, 7.9], [3130, 7.94], [3140, 7.98], [3150, 7.85], [3160, 7.98], [3170, 7.98], [3180, 7.9], [3190, 7.94], [3200, 7.94], [3210, 8.02], [3220, 7.98], [3230, 7.98], [3240, 7.98], [3250, 7.98], [3260, 7.98], [3270, 7.94], [3280, 7.85], [3290, 8.06], [3300, 7.94], [3310, 7.94], [3320, 7.98], [3330, 8.02], [3340, 7.98], [3350, 7.94], [3360, 7.94], [3370, 8.02], [3380, 7.4], [3390, 7.69], [3400, 7.73], [3410, 7.73], [3420, 7.69], [3430, 7.57], [3440, 7.48], [3450, 8.06], [3460, 7.94], [3470, 7.81], [3480, 7.69], [3490, 7.65], [3500, 7.73], [3510, 7.61], [3520, 7.57], [3530, 7.23], [3540, 7.77], [3550, 7.4], [3560, 1.2], [3570, 0.0], [3580, 4.46], [3590, 6.86], [3600, 7.98], [3610, 7.73], [3620, 7.81], [3630, 7.94], [3640, 7.81], [3650, 7.85], [3660, 7.11], [3670, 7.32], [3680, 5.17], [3690, 6.9], [3700, 6.04], [3710, 7.77], [3720, 7.69], [3730, 7.57], [3740, 6.53], [3750, 7.98], [3760, 7.94], [3770, 7.9], [3780, 7.94], [3790, 7.81], [3800, 7.94], [3810, 7.52], [3820, 7.94], [3830, 8.02], [3840, 8.02], [3850, 8.02], [3860, 7.9], [3870, 7.57], [3880, 3.56], [3890, 0.99], [3900, 5.71], [3910, 7.9], [3920, 7.94], [3930, 7.94], [3940, 7.94], [3950, 7.98], [3960, 7.94], [3970, 7.98], [3980, 8.02], [3990, 7.98], [4000, 7.94], [4010, 7.98], [4020, 8.02], [4030, 7.94], [4040, 7.94], [4050, 7.94], [4060, 7.9], [4070, 7.98], [4080, 7.73], [4090, 7.98], [4100, 8.02], [4110, 7.85], [4120, 7.94], [4130, 8.02], [4140, 7.98], [4150, 7.73], [4160, 7.94], [4170, 7.85], [4180, 7.98], [4190, 8.06], [4200, 7.94], [4210, 8.06], [4220, 7.94], [4230, 7.98], [4240, 7.94], [4250, 7.94], [4260, 7.98], [4270, 7.98], [4280, 7.94], [4290, 7.73], [4300, 7.94], [4310, 7.98], [4320, 7.98], [4330, 7.94], [4340, 7.9], [4350, 8.02], [4360, 7.94], [4370, 7.94], [4380, 7.85], [4390, 7.94], [4400, 7.98], [4410, 7.9], [4420, 8.06], [4430, 8.02], [4440, 7.94], [4450, 7.85], [4460, 7.98], [4470, 7.94], [4480, 7.9], [4490, 7.69], [4500, 8.06], [4510, 7.98], [4520, 7.73], [4530, 7.94], [4540, 7.94], [4550, 7.94], [4560, 7.98], [4570, 7.98], [4580, 7.48], [4590, 2.6], [4600, 0.0], [4610, 7.4], [4620, 7.15], [4630, 6.74], [4640, 1.61], [4650, 0.91], [4660, 0.99], [4670, 0.99], [4680, 4.3], [4690, 7.98], [4700, 8.06], [4710, 7.98], [4720, 7.98], [4730, 7.9], [4740, 7.94], [4750, 7.81], [4760, 8.02], [4770, 7.61], [4780, 7.98], [4790, 7.9], [4800, 8.06], [4810, 7.9], [4820, 7.9], [4830, 7.94], [4840, 7.98], [4850, 8.02], [4860, 7.98], [4870, 7.98], [4880, 7.94], [4890, 7.69], [4900, 7.94], [4910, 8.02], [4920, 7.77], [4930, 8.1], [4940, 7.73], [4950, 7.73], [4960, 7.98], [4970, 7.94], [4980, 7.98], [4990, 7.94], [5000, 7.94], [5010, 7.98], [5020, 7.81], [5030, 7.9], [5040, 7.94], [5050, 7.85], [5060, 7.94], [5070, 7.98], [5080, 7.98], [5090, 7.73], [5100, 7.9], [5110, 7.73], [5120, 7.98], [5130, 7.73], [5140, 7.94], [5150, 8.02], [5160, 7.98], [5170, 7.98], [5180, 7.85], [5190, 7.98], [5200, 7.94], [5210, 7.94], [5220, 7.94], [5230, 8.14], [5240, 7.94], [5250, 7.94], [5260, 7.94], [5270, 7.98], [5280, 7.94], [5290, 7.85], [5300, 7.94], [5310, 8.1], [5320, 7.94], [5330, 7.65], [5340, 7.94], [5350, 7.94], [5360, 7.9], [5370, 7.36], [5380, 7.9], [5390, 8.19], [5400, 7.94], [5410, 7.94], [5420, 7.94], [5430, 7.98], [5440, 7.9], [5450, 7.94], [5460, 7.98], [5470, 8.1], [5480, 7.85], [5490, 7.94], [5500, 7.94], [5510, 7.94], [5520, 7.52], [5530, 8.02], [5540, 8.06], [5550, 7.98], [5560, 7.94], [5570, 7.94], [5580, 7.85], [5590, 7.98], [5600, 7.9], [5610, 8.06], [5620, 8.02], [5630, 7.65], [5640, 7.9], [5650, 7.94], [5660, 7.94], [5670, 7.77], [5680, 7.81], [5690, 7.81], [5700, 7.61], [5710, 7.85], [5720, 7.85], [5730, 7.85], [5740, 7.9], [5750, 7.85], [5760, 7.85], [5770, 7.73], [5780, 7.81], [5790, 7.85], [5800, 7.94], [5810, 7.9], [5820, 7.94], [5830, 7.94], [5840, 8.1], [5850, 7.98], [5860, 8.02], [5870, 7.94], [5880, 7.9], [5890, 7.94], [5900, 7.85], [5910, 7.98], [5920, 7.69], [5930, 7.32], [5940, 8.06], [5950, 7.94], [5960, 7.9], [5970, 7.94], [5980, 7.98], [5990, 7.98], [6000, 7.98], [6010, 7.85], [6020, 8.06], [6030, 7.98], [6040, 7.94], [6050, 7.9], [6060, 7.98], [6070, 7.9], [6080, 7.98], [6090, 7.94], [6100, 7.98], [6110, 7.98], [6120, 7.94], [6130, 7.98], [6140, 7.98], [6150, 3.1], [6160, 1.03], [6170, 1.03], [6180, 1.41], [6190, 1.98], [6200, 1.98], [6210, 1.98], [6220, 1.98], [6230, 2.03], [6240, 1.9], [6250, 1.98], [6260, 1.94], [6270, 1.82], [6280, 0.99], [6290, 0.99], [6300, 0.99], [6310, 0.99], [6320, 1.53], [6330, 0.99], [6340, 0.99], [6350, 0.99], [6360, 1.05]], "rt100": [[111, 0.56], [602, 7.17], [602, 6.67], [1214, 6.67], [1214, 7.53], [1403, 3.27], [1403, 3.27], [1608, 7.24], [1608, 7.24], [1909, 4.44], [1909, 4.44], [2115, 7.07], [2115, 7.46], [6315, 7.46], [6315, 7.73], [6507, 1.13], [6507, 1.07], [6600, 1.07]], "one_ms": 500, "par_ms": 5870, "walls": {"rt100": {"median": 6658, "runs": [6632, 6658, 6697]}, "rt25": {"median": 6769, "runs": [6553, 6819, 6769]}, "cc": {"median": 6671.0, "runs": [6370.0, 6774.0, 6671.0]}}}], "zig_stages": [["load meta", 26], ["cuts + spawn", 26], ["threads joined", 672], ["arrays merged", 691], ["merged + pairs (sharded)", 742], ["pairs + json", 743], ["csv written", 745]], "clock_rt": [[105, 3.84], [815, 2.42], [815, 2.42], [1810, 2.42], [1810, 2.45], [2411, 3.96], [2411, 3.99], [2601, 3.99]], "clock_cc": [[10, 3.75], [20, 4.16], [30, 4.23], [40, 4.13], [50, 4.23], [60, 3.89], [70, 3.77], [80, 3.88], [90, 3.75], [100, 3.87], [110, 3.77], [120, 3.81], [130, 3.77], [140, 3.83], [150, 3.81], [160, 3.79], [170, 3.77], [180, 3.79], [190, 3.83], [200, 3.81], [210, 3.79], [220, 3.81], [230, 3.77], [240, 3.77], [250, 3.8], [260, 3.81], [270, 3.82], [280, 3.67], [290, 3.77], [300, 3.79], [310, 3.72], [320, 3.82], [330, 3.78], [340, 3.79], [350, 3.83], [360, 3.81], [370, 3.79], [380, 3.69], [390, 3.6], [400, 3.67], [410, 3.61], [420, 3.63], [430, 3.63], [440, 3.71], [450, 3.62], [460, 3.68], [470, 3.63], [480, 3.59], [490, 3.62], [500, 3.79], [510, 3.77], [520, 3.75], [530, 3.82], [540, 3.82], [550, 3.81], [560, 3.77], [570, 3.79], [580, 3.75], [590, 3.65], [600, 3.53], [610, 3.57], [620, 3.62], [630, 3.54], [640, 3.6], [650, 3.62], [660, 3.6], [670, 3.69], [680, 3.62], [690, 3.6], [700, 3.57], [710, 3.66], [720, 3.67], [730, 3.66], [740, 3.7], [750, 3.63], [760, 3.65], [770, 3.88], [780, 3.75], [790, 3.83], [800, 3.84], [810, 3.69], [820, 3.56], [830, 3.54], [840, 3.55], [850, 3.59], [860, 3.61], [870, 3.58], [880, 3.6], [890, 3.61], [900, 3.48], [910, 3.63], [920, 3.58], [930, 3.59], [940, 3.55], [950, 3.63], [960, 3.6], [970, 3.65], [980, 3.71], [990, 3.88], [1000, 3.74], [1010, 3.58], [1020, 3.6], [1030, 3.57], [1040, 3.74], [1050, 3.78], [1060, 3.72], [1070, 3.69], [1080, 3.67], [1090, 3.73], [1100, 3.75], [1110, 3.76], [1120, 3.64], [1130, 3.58], [1140, 3.61], [1150, 3.59], [1160, 3.62], [1170, 3.57], [1180, 3.65], [1190, 3.66], [1200, 3.72], [1210, 3.59], [1220, 3.79], [1230, 3.8], [1240, 3.83], [1250, 3.83], [1260, 3.83], [1270, 3.83], [1280, 3.73], [1290, 3.83], [1300, 4.13], [1310, 4.06], [1320, 4.23], [1330, 4.23], [1340, 4.23], [1350, 4.13], [1360, 4.23], [1370, 4.06], [1380, 4.23], [1390, 4.23], [1400, 4.23], [1410, 4.23], [1420, 3.93], [1430, 3.73], [1440, 4.06], [1450, 4.23], [1460, 4.13], [1470, 4.23], [1480, 4.23], [1490, 4.23], [1500, 4.13], [1510, 3.87], [1520, 4.13], [1530, 4.13], [1540, 4.23], [1550, 4.23], [1560, 4.23], [1570, 4.23], [1580, 4.06], [1590, 4.13], [1600, 3.93], [1610, 3.83], [1620, 4.23], [1630, 4.23], [1640, 4.23], [1650, 4.13], [1660, 4.06], [1670, 4.13], [1680, 4.23], [1690, 4.13], [1700, 4.23], [1710, 4.23], [1720, 4.13], [1730, 3.83], [1740, 4.03], [1750, 4.13], [1760, 4.06], [1770, 4.23], [1780, 4.23], [1790, 4.23], [1800, 4.13], [1810, 4.23], [1820, 4.03], [1830, 3.77], [1840, 4.23], [1850, 4.13], [1860, 4.23], [1870, 4.23], [1880, 4.23], [1890, 4.13], [1900, 4.06], [1910, 3.93], [1920, 3.83], [1930, 4.0]]};
+const NS = "http://www.w3.org/2000/svg";
+const tip = document.getElementById("tip");
+function el(tag, attrs, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+function txt(parent, x, y, s, attrs) { const t = el("text", Object.assign({ x, y }, attrs || {}), parent); t.textContent = s; return t; }
+function showTip(ev, html) { tip.innerHTML = html; tip.style.display = "block"; const w = tip.offsetWidth; let x = ev.clientX + 14; if (x + w > innerWidth - 8) x = ev.clientX - w - 14; tip.style.left = x + "px"; tip.style.top = (ev.clientY + 14) + "px"; }
+function hideTip() { tip.style.display = "none"; }
+const fmtS = ms => (ms / 1000).toFixed(ms < 10000 ? 2 : 1) + " s";
+function niceStep(max) { const r = max / 6; const p = Math.pow(10, Math.floor(Math.log10(r))); for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= r) return m * p; return 10 * p; }
+
+// ---------- timelines (small multiples) ----------
+(function () {
+  const host = document.getElementById("timelines");
+  const W = 1000, H = 150, L = 34, R = 12, T = 18, B = 22;
+  for (const p of DATA.progs) {
+    const head = document.createElement("div");
+    head.className = "panel-title";
+    const wall = p.cores[p.cores.length - 1][0] + 10;
+    head.innerHTML = `<span>${p.label}</span><small>${fmtS(wall)} · ${Math.round(100 * p.one_ms / (p.one_ms + p.par_ms))}% on one core</small>`;
+    host.appendChild(head);
+    const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${p.label}: cores busy over time` }, host);
+    const tmax = Math.max(wall, p.rt100.length ? p.rt100[p.rt100.length - 1][0] : 0);
+    const x = t => L + (W - L - R) * t / tmax, y = v => T + (H - T - B) * (1 - Math.min(v, 8.5) / 8);
+    // one-core spans
+    let start = null;
+    p.cores.forEach(([t, v], i) => {
+      const one = v < 1.5;
+      if (one && start === null) start = t;
+      if ((!one || i === p.cores.length - 1) && start !== null) {
+        const end = one ? t + 10 : t;
+        el("rect", { x: x(start), y: T, width: Math.max(1, x(end) - x(start)), height: H - T - B, fill: "var(--wash)" }, svg);
+        start = null;
+      }
+    });
+    for (const v of [0, 2, 4, 6, 8]) {
+      el("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: v === 0 ? "var(--axis)" : "var(--grid)", "stroke-width": 1 }, svg);
+      txt(svg, L - 6, y(v) + 4, v, { "text-anchor": "end" });
+    }
+    const step = niceStep(tmax);
+    for (let t = 0; t <= tmax; t += step) txt(svg, x(t), H - 6, t >= 1000 ? (t / 1000) + " s" : t + " ms", { "text-anchor": "middle" });
+    el("polyline", { points: p.rt100.map(([t, v]) => `${x(t)},${y(v)}`).join(" "), fill: "none", stroke: "var(--s-rt100)", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, svg);
+    el("polyline", { points: p.cores.map(([t, v]) => `${x(t + 5)},${y(v)}`).join(" "), fill: "none", stroke: "var(--s-cc)", "stroke-width": 2, "stroke-linejoin": "round" }, svg);
+    if (p.key === "zig-exp02") {
+      const off = 15; // main() starts ~15 ms after the trace's t0 (cmd.exe start)
+      for (const [name, ms] of DATA.zig_stages) {
+        if (name.startsWith("load") || name.startsWith("pairs +")) continue;
+        el("line", { x1: x(ms + off), x2: x(ms + off), y1: T - 4, y2: T + 6, stroke: "var(--text-primary)", "stroke-width": 1.5 }, svg);
+      }
+      txt(svg, x(DATA.zig_stages.find(s => s[0].startsWith("threads"))[1] + 15) - 4, T - 7, "threads joined · merged · pairs · csv", { "text-anchor": "end" });
+    }
+    // hover: crosshair + tooltip
+    const cross = el("line", { y1: T, y2: H - B, stroke: "var(--axis)", "stroke-width": 1, visibility: "hidden" }, svg);
+    const dot = el("circle", { r: 4, fill: "var(--s-cc)", stroke: "var(--surface-1)", "stroke-width": 2, visibility: "hidden" }, svg);
+    const hit = el("rect", { x: L, y: 0, width: W - L - R, height: H, fill: "transparent" }, svg);
+    hit.addEventListener("mousemove", ev => {
+      const r = svg.getBoundingClientRect();
+      const t = (ev.clientX - r.left) / r.width * W;
+      const tm = (t - L) / (W - L - R) * tmax;
+      const i = Math.max(0, Math.min(p.cores.length - 1, Math.floor(tm / 10)));
+      const [bt, v] = p.cores[i];
+      cross.setAttribute("x1", x(bt + 5)); cross.setAttribute("x2", x(bt + 5)); cross.setAttribute("visibility", "visible");
+      dot.setAttribute("cx", x(bt + 5)); dot.setAttribute("cy", y(v)); dot.setAttribute("visibility", "visible");
+      showTip(ev, `<b>${p.label}</b> · ${bt}–${bt + 10} ms<br>cpu-counters: <b>${v.toFixed(2)}</b> cores`);
+    });
+    hit.addEventListener("mouseleave", () => { hideTip(); cross.setAttribute("visibility", "hidden"); dot.setAttribute("visibility", "hidden"); });
+  }
+})();
+
+// ---------- parallel vs one core ----------
+(function () {
+  const host = document.getElementById("split");
+  const rows = DATA.progs, W = 1000, RH = 34, L = 130, R = 70, T = 6;
+  const H = T + rows.length * RH + 22;
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "parallel and one-core time per program" }, host);
+  const max = Math.max(...rows.map(p => p.par_ms + p.one_ms));
+  const x = ms => L + (W - L - R) * ms / max;
+  const step = niceStep(max);
+  for (let t = 0; t <= max; t += step) {
+    el("line", { x1: x(t), x2: x(t), y1: T, y2: H - 20, stroke: t === 0 ? "var(--axis)" : "var(--grid)" }, svg);
+    txt(svg, x(t), H - 5, t / 1000 + " s", { "text-anchor": "middle" });
+  }
+  rows.forEach((p, i) => {
+    const yy = T + i * RH + 7, h = 20;
+    txt(svg, L - 10, yy + 14, p.label, { "text-anchor": "end", class: "t1" });
+    const segs = [["parallel", p.par_ms, "var(--seq-dark)"], ["one core", p.one_ms, "var(--seq-light)"]];
+    let at = 0;
+    segs.forEach(([name, ms, fill], k) => {
+      const x0 = x(at) + (k ? 1 : 0), x1 = x(at + ms) - (k ? 0 : 1);
+      const r = el("rect", { x: x0, y: yy, width: Math.max(0, x1 - x0), height: h, rx: 4, fill }, svg);
+      r.addEventListener("mousemove", ev => showTip(ev, `<b>${p.label}</b><br>${name}: <b>${fmtS(ms)}</b> (${Math.round(100 * ms / (p.par_ms + p.one_ms))}%)`));
+      r.addEventListener("mouseleave", hideTip);
+      at += ms;
+    });
+    txt(svg, x(at) + 8, yy + 14, `${Math.round(100 * p.one_ms / (p.par_ms + p.one_ms))}% one core`);
+  });
+})();
+
+// ---------- agreement (dot plot, % vs cpu-counters) ----------
+(function () {
+  const host = document.getElementById("agree");
+  const rows = DATA.progs, W = 1000, RH = 32, L = 130, R = 20, T = 8;
+  const H = T + rows.length * RH + 26;
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "runtimer wall time vs cpu-counters, percent" }, host);
+  const lo = -10, hi = 40;
+  const x = v => L + (W - L - R) * (v - lo) / (hi - lo);
+  for (let v = lo; v <= hi; v += 10) {
+    el("line", { x1: x(v), x2: x(v), y1: T, y2: H - 22, stroke: v === 0 ? "var(--text-secondary)" : "var(--grid)", "stroke-width": v === 0 ? 1.5 : 1 }, svg);
+    txt(svg, x(v), H - 6, (v > 0 ? "+" : "") + v + "%", { "text-anchor": "middle" });
+  }
+  const tbl = ["<table><tr><th>program</th><th class=n>cpu-counters</th><th class=n>runtimer 100 ms</th><th class=n>runtimer 25 ms</th></tr>"];
+  rows.forEach((p, i) => {
+    const yy = T + i * RH + RH / 2;
+    txt(svg, L - 10, yy + 4, p.label, { "text-anchor": "end", class: "t1" });
+    const base = p.walls.cc.median;
+    el("line", { x1: L, x2: W - R, y1: yy, y2: yy, stroke: "var(--grid)", "stroke-dasharray": "2 3" }, svg);
+    for (const [k, col, name] of [["rt100", "var(--s-rt100)", "runtimer 100 ms"], ["rt25", "var(--s-rt25)", "runtimer 25 ms"]]) {
+      const d = 100 * (p.walls[k].median - base) / base;
+      const c = el("circle", { cx: x(d), cy: yy, r: 6, fill: col, stroke: "var(--surface-1)", "stroke-width": 2 }, svg);
+      const hit = el("circle", { cx: x(d), cy: yy, r: 12, fill: "transparent" }, svg);
+      hit.addEventListener("mousemove", ev => showTip(ev, `<b>${p.label}</b> · ${name}<br>${fmtS(p.walls[k].median)} vs cpu-counters ${fmtS(base)} (<b>${d >= 0 ? "+" : ""}${d.toFixed(1)}%</b>)<br>runs: ${p.walls[k].runs.map(fmtS).join(", ")}`));
+      hit.addEventListener("mouseleave", hideTip);
+    }
+    const ds = ["rt100", "rt25"].map(k => 100 * (p.walls[k].median - base) / base);
+    txt(svg, x(Math.max(...ds)) + 12, yy + 4, ds.map(d => (d >= 0 ? "+" : "") + d.toFixed(0) + "%").join(" / "));
+    tbl.push(`<tr><td>${p.label}</td><td class=n>${fmtS(base)}</td><td class=n>${fmtS(p.walls.rt100.median)}</td><td class=n>${fmtS(p.walls.rt25.median)}</td></tr>`);
+  });
+  tbl.push("</table>");
+  document.getElementById("agree-table").innerHTML = tbl.join("");
+})();
+
+// ---------- H23 clock ----------
+(function () {
+  const host = document.getElementById("clock");
+  const W = 1000, H = 220, L = 40, R = 150, T = 12, B = 24;
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Rust first try: clock over time in two runs" }, host);
+  const tmax = Math.max(DATA.clock_rt[DATA.clock_rt.length - 1][0], DATA.clock_cc[DATA.clock_cc.length - 1][0]) + 10;
+  const lo = 2.0, hi = 4.5;
+  const x = t => L + (W - L - R) * t / tmax, y = v => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+  for (let v = 2.0; v <= 4.5001; v += 0.5) {
+    el("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: "var(--grid)" }, svg);
+    txt(svg, L - 6, y(v) + 4, v.toFixed(1), { "text-anchor": "end" });
+  }
+  const step = niceStep(tmax);
+  for (let t = 0; t <= tmax; t += step) txt(svg, x(t), H - 6, t / 1000 + " s", { "text-anchor": "middle" });
+  const smooth = DATA.clock_cc.map((d, i, a) => { const w = a.slice(Math.max(0, i - 2), i + 3); return [d[0], w.reduce((s, q) => s + q[1], 0) / w.length]; });
+  el("polyline", { points: smooth.map(([t, v]) => `${x(t + 5)},${y(Math.max(lo, Math.min(hi, v)))}`).join(" "), fill: "none", stroke: "var(--s-cc)", "stroke-width": 2, "stroke-linejoin": "round" }, svg);
+  el("polyline", { points: DATA.clock_rt.map(([t, v]) => `${x(t)},${y(v)}`).join(" "), fill: "none", stroke: "var(--s-rt100)", "stroke-width": 2, "stroke-linejoin": "round" }, svg);
+  const lastR = DATA.clock_rt[DATA.clock_rt.length - 1], lastC = smooth[smooth.length - 1];
+  txt(svg, x(lastC[0]) + 8, y(lastC[1]) + 16, "after 4 runs: 1.9 s", { class: "t1" });
+  txt(svg, x(lastR[0]) + 8, y(lastR[1]) - 6, "after 10 runs: 2.7 s", { class: "t1" });
+  const low = DATA.clock_rt.reduce((a, b) => (b[1] < a[1] ? b : a));
+  el("circle", { cx: x(low[0]), cy: y(low[1]), r: 4, fill: "var(--s-rt100)", stroke: "var(--surface-1)", "stroke-width": 2 }, svg);
+  txt(svg, x(low[0]), y(low[1]) + 18, low[1].toFixed(2) + " GHz", { "text-anchor": "middle", class: "t1" });
+  const hit = el("rect", { x: L, y: 0, width: W - L - R, height: H, fill: "transparent" }, svg);
+  hit.addEventListener("mousemove", ev => {
+    const r = svg.getBoundingClientRect(); const tm = ((ev.clientX - r.left) / r.width * W - L) / (W - L - R) * tmax;
+    const c = smooth.reduce((a, b) => (Math.abs(b[0] - tm) < Math.abs(a[0] - tm) ? b : a));
+    showTip(ev, `${Math.round(tm)} ms<br>after 4 runs (cpu-counters, 50 ms mean): <b>${c[1].toFixed(2)} GHz</b>`);
+  });
+  hit.addEventListener("mouseleave", hideTip);
+})();
+
+// ---------- register ----------
+(function () {
+  const H = [
+    ["H1", "fit's L3 edge flickers between neighbouring grid steps", "SUPPORTED"],
+    ["H2", "Latency near a cache edge depends on physical page placement", "SUPPORTED"],
+    ["H3", "map's RAM drift was its own after-effect (it was a build beside it)", "REFUTED"],
+    ["H4", "The high 6 MiB point came from an earlier probe", "REFUTED"],
+    ["H5", "map's kernel time is page faults", "REFUTED"],
+    ["H6", "That kernel time is real", "REFUTED"],
+    ["H7", "Short-lived threads cause runtimer's kernel time", "SUPPORTED"],
+    ["H8", "Phantom time = the last partial 15.6 ms tick", "REFUTED"],
+    ["H9", "The first ~15.6 ms of each thread is booked as kernel", "SUPPORTED"],
+    ["H10", "A persistent thread team would speed map up much", "CLOSED"],
+    ["H11", "Median of 3 buffers steadies fit's edges", "SUPPORTED"],
+    ["H12", "Interpolating the 1.5x crossing removes grid jumps", "REFUTED"],
+    ["H13", "map's chase steadies with median over 3 buffers", "MIXED"],
+    ["H14", "map and fit disagree because of map's coarse grid", "MIXED"],
+    ["H15", "mhz_avg hides the clock a job ran at; weight by busy cores", "SUPPORTED"],
+    ["H16", "runtimer's timeline as data: phases and events", "SUPPORTED"],
+    ["H17", "runtimer's sampler starves at full load; raise its priority", "SUPPORTED"],
+    ["H18", "cpu-counters gives a 10 ms timeline with the same features", "SUPPORTED"],
+    ["H19", "Both instruments find the same phases on a real program", "MIXED"],
+    ["H20", "map's and fit's timers differ 2-10% (median vs fastest)", "OPEN"],
+    ["H21", "The clock slides down during RAM-bound work", "OPEN"],
+    ["H22", "Curve features collapse on long runs with many phases", "OPEN"],
+    ["H23", "A minute of full load lowers the clock for what runs next", "OPEN"],
+  ];
+  const icon = { SUPPORTED: "✓", MIXED: "◐", REFUTED: "✕", OPEN: "○", CLOSED: "○" };
+  document.getElementById("reg").innerHTML = H.map(([id, q, v]) =>
+    `<div class="h"><div class="top"><b>${id}</b><span class="chip ${v}">${icon[v]} ${v.toLowerCase()}</span></div>${q}</div>`).join("");
+})();
+
+document.getElementById("theme").addEventListener("click", () => {
+  const r = document.documentElement;
+  const dark = r.dataset.theme ? r.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+  r.dataset.theme = dark ? "light" : "dark";
+});
+</script>
+</body>
+</html>
