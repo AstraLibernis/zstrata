@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AstraLibernis
 // Chart helpers shared with an earlier project's page: line, bar and heatmap charts in SVG,
 // coloured from the theme tokens, with tooltips that use textContent only.
 const NS = "http://www.w3.org/2000/svg";

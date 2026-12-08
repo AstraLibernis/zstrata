@@ -174,6 +174,23 @@ files the Vulkan layer imports (`src/cpu/host.zig`, `src/report.zig`) are LGPL-3
 applies. Of the modules moved in from the etiquette lab, fit and fitlib (linked into other
 programs) are LGPL-3.0-or-later; cpu-counters, calib and runtimer are GPL-3.0-or-later.
 
+Why copyleft: zstrata is free for anyone to use, study, change and share, and it must stay
+that way. Anyone who ships a changed version has to publish its source under the same licence,
+so nobody can take it closed. The LGPL parts may be linked from any program; changes to those
+parts themselves must still be published.
+
+Third-party code is not copied into this repository. The GPU module downloads two packages at
+build time, and they keep their own licences:
+
+| package | used for | licence |
+|---|---|---|
+| [vulkan-zig](https://github.com/Snektron/vulkan-zig) | Zig bindings generated from the Vulkan registry | MIT |
+| [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) (`registry/vk.xml`) | the API description the bindings are generated from | Apache-2.0 (parts MIT) |
+
+Tools used but not shipped: Zig and its standard library (MIT), shaderc's `glslc` (Apache-2.0),
+the Khronos validation layer (Apache-2.0), .NET (MIT), and Windows' own `wpr.exe` and
+performance counters.
+
 ## Versions
 
 - **0.3.0** (2026-12-08, branch `windows`): a measurement suite of modules. The GPU parts are
