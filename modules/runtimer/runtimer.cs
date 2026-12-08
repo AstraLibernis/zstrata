@@ -23,7 +23,12 @@
 //   peak_proc_mb                    largest peak commit of any single process
 //   page_faults, read_mb, write_mb  totals for the whole tree
 //   samples                         timeline samples taken
-//   job_cores_avg / _max            how many cores the job kept busy (its CPU time per wall time, per sample)
+//   job_cores_avg / _max            how many cores the job kept busy (its CPU time per wall time, per sample).
+//                                   Windows books CPU time in 15.6 ms ticks, so per sample this jumps by
+//                                   whole ticks (at 25 ms: 1 thread reads 0.5..1.5)
+//   job_cores_cyc_avg / _max        the same from the job's CPU cycles (QueryProcessCycleTime, at the TSC
+//                                   rate): exact per sample (H24: 1 thread reads 1.00 +- 0.01), same totals
+//   tsc_mhz                         the cycle counter's rate, measured at start (cycles -> seconds)
 //   sys_busy_avg                    whole-machine CPU busy %, averaged (includes everything else running)
 //   mhz_avg / mhz_min               actual CPU clock (nominal x % Processor Performance): a sag means throttling.
 //                                   mhz_avg counts idle samples too (H15), so a mostly idle run reads low
@@ -32,7 +37,7 @@
 //   gpu_job_max / gpu_sys_max       GPU engine use: by the job's processes / by anything (max %)
 //   curves                          the timeline as features a program can read (H16), computed by
 //                                   zstrata-curves.dll (src/lib/curves.zig; null + a WARNING if missing), per metric:
-//                                   cores, machine_cores, clock_ghz, committed_mb, resident_mb, gpu_pct,
+//                                   cores, cores_cycles (H24: use this one), machine_cores, clock_ghz, committed_mb, resident_mb, gpu_pct,
 //                                   gpu_machine_pct. Each has unit, n, start, end, mean, p5, p50, p95,
 //                                   high {v, t_ms}, low {v, t_ms}, time_near_high (share of samples within
 //                                   10% of the range of the high: a plateau vs a brief peak), tolerance, and
@@ -80,6 +85,7 @@ if (hOut == new IntPtr(-1)) throw new Win32Exception();
 var si = new Native.STARTUPINFO { cb = Marshal.SizeOf<Native.STARTUPINFO>(), dwFlags = 0x100,
     hStdInput = Native.GetStdHandle(-10), hStdOutput = hOut, hStdError = Native.GetStdHandle(-12) };
 var sw = Stopwatch.StartNew();
+sampler.Start(); // the cycle-count clock starts with the run, like the job's own CPU time
 if (!Native.CreateProcess(null, cmd, IntPtr.Zero, IntPtr.Zero, true, 0x4 /*CREATE_SUSPENDED*/, IntPtr.Zero, workDir, ref si, out var pi))
 {
     // Read the error before anything else: the first use of Console.Error makes Windows calls
@@ -172,43 +178,82 @@ sealed class Sampler
     readonly Dictionary<uint, IntPtr> handles = new();
     string[] coreNames = Array.Empty<string>();
     long lastT, lastCpu100ns;
+    ulong lastCyc;
+    long lastTs;
+    double lastSys;
+    /// The rate the cycle counts run at (the TSC's), measured in Prime.
+    public double TscHz { get; private set; }
     int n;
     /// Every sample as numbers, for the curve features (see Curves).
     public readonly List<Sample> Samples = new();
     double sumMhzBusy, sumBusy;
-    double sumJobCores, maxJobCores, sumSys, sumMhz, minMhz = double.MaxValue, maxWs, maxGpuJob, maxGpuSys;
+    double sumJobCores, maxJobCores, sumJobCoresCyc, maxJobCoresCyc, sumSys, sumMhz, minMhz = double.MaxValue, maxWs, maxGpuJob, maxGpuSys;
 
     public Sampler(IntPtr job) { this.job = job; }
 
     public void Prime()
     {
+        // Windows counts each thread's cycles at the TSC's rate (H24); measure that rate by spinning
+        // this thread: the fastest of 3 x 50 ms, since an interruption only makes a try read low
+        var self = Native.GetCurrentThread();
+        for (int i = 0; i < 3; i++)
+        {
+            var w = Stopwatch.StartNew();
+            Native.QueryThreadCycleTime(self, out ulong c0);
+            while (w.ElapsedTicks < Stopwatch.Frequency / 20) { }
+            Native.QueryThreadCycleTime(self, out ulong c1);
+            TscHz = Math.Max(TscHz, (c1 - c0) / w.Elapsed.TotalSeconds);
+        }
         if (Native.PdhOpenQuery(null, IntPtr.Zero, out query) != 0) { query = IntPtr.Zero; return; }
         Native.PdhAddEnglishCounter(query, @"\Processor(*)\% Processor Time", IntPtr.Zero, out cCores);
         Native.PdhAddEnglishCounter(query, @"\Processor Information(_Total)\% Processor Performance", IntPtr.Zero, out cPerf);
         Native.PdhAddEnglishCounter(query, @"\Processor Information(_Total)\Processor Frequency", IntPtr.Zero, out cFreq);
         Native.PdhAddEnglishCounter(query, @"\GPU Engine(*)\Utilization Percentage", IntPtr.Zero, out cGpu);
         Native.PdhCollectQueryData(query);
+        // the columns from the start: the first sample's per-core values can be missing (R9)
+        coreNames = Enumerable.Range(0, Environment.ProcessorCount).Select(i => i.ToString(CultureInfo.InvariantCulture)).ToArray();
     }
+
+    /// The job's start, for the first sample's cycle interval: call right before the process starts.
+    public void Start() => lastTs = Stopwatch.GetTimestamp();
 
     public void Sample(long tMs, long cpu100ns)
     {
         if (query == IntPtr.Zero) return;
+        // the job's processes, and their cycles so far: a handle stays open after its process
+        // exits, so an exited process keeps counting (one that starts and ends between two
+        // samples is missed)
+        var pids = JobPids();
+        foreach (var pid in pids)
+            if (!handles.ContainsKey(pid)) handles[pid] = Native.OpenProcess(0x1000 /*QUERY_LIMITED_INFORMATION*/, false, pid);
+        ulong cyc = 0;
+        foreach (var h in handles.Values)
+            if (h != IntPtr.Zero && Native.QueryProcessCycleTime(h, out ulong c)) cyc += c;
+        // timed where they were read: tMs was taken before the job query, a few ms earlier and
+        // not always by the same amount, which put cycle samples over 8 cores
+        long ts = Stopwatch.GetTimestamp();
         Native.PdhCollectQueryData(query);
-        // job CPU over this interval, in cores
+        // job CPU over this interval, in cores: from the accounting (15.6 ms ticks) and from cycles
         double jobCores = tMs > lastT ? (cpu100ns - lastCpu100ns) / 10000.0 / (tMs - lastT) : 0;
-        lastT = tMs; lastCpu100ns = cpu100ns;
+        double cycSec = (ts - lastTs) / (double)Stopwatch.Frequency;
+        double jobCoresCyc = cycSec > 0 && TscHz > 0 ? (cyc - lastCyc) / TscHz / cycSec : 0;
+        lastT = tMs; lastCpu100ns = cpu100ns; lastCyc = cyc; lastTs = ts;
         // per-core busy % (machine-wide)
         var cores = Native.Array(cCores);
         var named = cores.Where(c => c.name != "_Total").OrderBy(c => int.TryParse(c.name, out var k) ? k : 999).ToList();
         if (coreNames.Length == 0) coreNames = named.Select(c => c.name).ToArray();
-        double sys = cores.FirstOrDefault(c => c.name == "_Total").value;
+        // Less than one 15.6 ms accounting tick since the last read, PDH has nothing new to rate
+        // and returns no per-core values (R9): keep the CSV's columns (left empty) and carry the
+        // machine's busy % forward instead of recording 0
+        bool noCores = named.Count == 0 && coreNames.Length > 0;
+        double sys = noCores ? lastSys : cores.FirstOrDefault(c => c.name == "_Total").value;
+        lastSys = sys;
         double mhz = Native.Value(cFreq) * Native.Value(cPerf) / 100.0;
         // job processes: memory, and their GPU use
-        var pids = JobPids();
         double ws = 0, priv = 0;
         foreach (var pid in pids)
         {
-            if (!handles.TryGetValue(pid, out var h)) { h = Native.OpenProcess(0x1000 /*QUERY_LIMITED_INFORMATION*/, false, pid); handles[pid] = h; }
+            var h = handles[pid];
             if (h == IntPtr.Zero) continue;
             var pmc = new Native.PROCESS_MEMORY_COUNTERS_EX { cb = (uint)Marshal.SizeOf<Native.PROCESS_MEMORY_COUNTERS_EX>() };
             if (Native.K32GetProcessMemoryInfo(h, ref pmc, pmc.cb)) { ws += (double)pmc.WorkingSetSize; priv += (double)pmc.PrivateUsage; }
@@ -220,16 +265,18 @@ sealed class Sampler
             foreach (var pid in pids) if (g.name.StartsWith($"pid_{pid}_")) gpuJob = Math.Max(gpuJob, g.value);
         }
         n++;
-        Samples.Add(new Sample(tMs, jobCores, sys / 100.0 * named.Count, mhz, priv / 1048576, ws / 1048576, gpuJob, gpuSys));
+        Samples.Add(new Sample(tMs, jobCores, sys / 100.0 * coreNames.Length, mhz, priv / 1048576, ws / 1048576, gpuJob, gpuSys, jobCoresCyc));
         sumMhzBusy += mhz * jobCores; sumBusy += jobCores;
         sumJobCores += jobCores; maxJobCores = Math.Max(maxJobCores, jobCores);
+        sumJobCoresCyc += jobCoresCyc; maxJobCoresCyc = Math.Max(maxJobCoresCyc, jobCoresCyc);
         sumSys += sys; sumMhz += mhz; if (mhz > 0) minMhz = Math.Min(minMhz, mhz);
         maxWs = Math.Max(maxWs, ws); maxGpuJob = Math.Max(maxGpuJob, gpuJob); maxGpuSys = Math.Max(maxGpuSys, gpuSys);
         var inv = CultureInfo.InvariantCulture;
         rows.Add(string.Join(",", new[] { tMs.ToString(inv), jobCores.ToString("0.00", inv), sys.ToString("0.0", inv) }
-            .Concat(named.Select(c => c.value.ToString("0", inv)))
+            // by name, so a row always has one column per core in coreNames' order
+            .Concat(coreNames.Select(nm => named.FirstOrDefault(c => c.name == nm) is var c && c.name == nm ? c.value.ToString("0", inv) : ""))
             .Concat(new[] { mhz.ToString("0", inv), (priv / 1048576).ToString("0", inv), (ws / 1048576).ToString("0", inv),
-                            gpuJob.ToString("0.0", inv), gpuSys.ToString("0.0", inv) })));
+                            gpuJob.ToString("0.0", inv), gpuSys.ToString("0.0", inv), jobCoresCyc.ToString("0.00", inv) })));
     }
 
     List<uint> JobPids()
@@ -255,7 +302,7 @@ sealed class Sampler
 
     public string Csv() =>
         "t_ms,job_cores,sys_busy_pct," + string.Join(",", coreNames.Select(c => "core" + c)) +
-        ",mhz,private_mb,working_set_mb,gpu_job_pct,gpu_sys_pct\n" + string.Join("\n", rows) + "\n";
+        ",mhz,private_mb,working_set_mb,gpu_job_pct,gpu_sys_pct,job_cores_cyc\n" + string.Join("\n", rows) + "\n";
 
     public string SummaryJson()
     {
@@ -263,6 +310,7 @@ sealed class Sampler
         string F(double v) => v.ToString("0.0", inv);
         if (n == 0) return "\"samples\":0";
         return $"\"samples\":{n},\"job_cores_avg\":{(sumJobCores / n).ToString("0.00", inv)},\"job_cores_max\":{maxJobCores.ToString("0.00", inv)}," +
+               $"\"job_cores_cyc_avg\":{(sumJobCoresCyc / n).ToString("0.00", inv)},\"job_cores_cyc_max\":{maxJobCoresCyc.ToString("0.00", inv)},\"tsc_mhz\":{(TscHz / 1e6).ToString("0", inv)}," +
                $"\"sys_busy_avg\":{F(sumSys / n)},\"mhz_avg\":{(sumMhz / n).ToString("0", inv)},\"mhz_min\":{(minMhz == double.MaxValue ? 0 : minMhz).ToString("0", inv)}," +
                $"\"mhz_busy_avg\":{(sumBusy > 0 ? sumMhzBusy / sumBusy : 0).ToString("0", inv)}," +
                $"\"ws_peak_mb\":{F(maxWs / 1048576)},\"gpu_job_max\":{F(maxGpuJob)},\"gpu_sys_max\":{F(maxGpuSys)}";
@@ -270,7 +318,7 @@ sealed class Sampler
 }
 
 /// One timeline sample, as numbers. SysCores: the whole machine's busy share in cores (this run included).
-readonly record struct Sample(long T, double JobCores, double SysCores, double Mhz, double PrivMb, double WsMb, double GpuJob, double GpuSys);
+readonly record struct Sample(long T, double JobCores, double SysCores, double Mhz, double PrivMb, double WsMb, double GpuJob, double GpuSys, double JobCoresCyc);
 
 /// The curve features from zstrata-curves.dll (src/lib/curves.zig, next to this exe): the suite's
 /// one implementation, shared with cpu-counters.
@@ -285,6 +333,7 @@ static class CurvesDll
     static readonly (string Key, string Unit, Func<Sample, double> Get, double Floor, uint Decimals)[] All =
     {
         ("cores", "cores", s => s.JobCores, 0.10, 2),
+        ("cores_cycles", "cores", s => s.JobCoresCyc, 0.10, 2),
         ("machine_cores", "cores", s => s.SysCores, 0.10, 2),
         ("clock_ghz", "GHz", s => s.Mhz / 1000, 0.05, 2),
         ("committed_mb", "MB", s => s.PrivMb, 2, 0),
@@ -429,4 +478,7 @@ static class Native
     [DllImport("kernel32")] public static extern bool CloseHandle(IntPtr h);
     [DllImport("kernel32")] public static extern bool TerminateJobObject(IntPtr job, uint code);
     [DllImport("kernel32")] public static extern bool GetExitCodeProcess(IntPtr h, out uint code);
+    [DllImport("kernel32")] public static extern bool QueryProcessCycleTime(IntPtr h, out ulong cycles);
+    [DllImport("kernel32")] public static extern bool QueryThreadCycleTime(IntPtr h, out ulong cycles);
+    [DllImport("kernel32")] public static extern IntPtr GetCurrentThread();
 }
