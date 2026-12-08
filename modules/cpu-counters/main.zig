@@ -257,6 +257,7 @@ const State = struct {
     // 100 ns units), in bins of `bin_ticks`; `t_end` is when the root process exited.
     t0: ?i64 = null,
     t_end: ?i64 = null,
+    t_last: i64 = 0, // the latest target sample's timestamp (some land just after the exit event)
     bin_ticks: i64 = 100_000, // 10 ms
     bins: std.ArrayList(Bin) = .empty,
 };
@@ -785,6 +786,7 @@ fn timeBin(ts: i64) !?*Bin {
     if (ts < t0) return null;
     const i: usize = @intCast(@divTrunc(ts - t0, st.bin_ticks)); // zsnag:ok ts >= t0, so >= 0
     if (i >= 1 << 22) return null; // ~11 h at 10 ms bins: memory stays bounded
+    st.t_last = @max(st.t_last, ts);
     while (st.bins.items.len <= i) try st.bins.append(st.gpa, .{});
     return &st.bins.items[i];
 }
@@ -802,25 +804,37 @@ const tl_metrics = [_]curves.Metric{
 
 /// The target's timeline: `--curves` (JSON with the curve features) and `--timeline` (CSV, one
 /// row per bin). Bin times are their starts, in ms since the target's process started; the
-/// last bin is as long as the target ran in it.
+/// last bin is as long as the target ran in it. A last bin shorter than half a bin is folded
+/// into the one before: a few whole samples over a sliver of time would read as absurd rates
+/// (two 10^6-cycle samples in 0.1 us read as 8268 cores).
 fn writeTimeline(io: std.Io, a: std.mem.Allocator, curves_path: ?[]const u8, csv_path: ?[]const u8, mhz: u32) !void {
     if (curves_path == null and csv_path == null) return;
-    const n = st.bins.items.len;
+    var n = st.bins.items.len;
     if (st.t0 == null or n == 0) {
         report.note("timeline: the target's start or samples were not in the trace; no timeline written\n", .{});
         return;
+    }
+    // the last bin's length: up to the exit (or the last sample, if one landed after it)
+    var last_ticks = st.bin_ticks;
+    if (st.t_end) |e| {
+        const end = @max(e, st.t_last + 1);
+        last_ticks = std.math.clamp(end - st.t0.? - @as(i64, @intCast(n - 1)) * st.bin_ticks, 1, st.bin_ticks); // zsnag:ok n < 2^22
+    }
+    if (n >= 2 and last_ticks < @divTrunc(st.bin_ticks, 2)) {
+        const tail = st.bins.items[n - 1];
+        const prev = &st.bins.items[n - 2];
+        for (&prev.all, tail.all) |*p, x| p.* += x;
+        for (&prev.kernel, tail.kernel) |*p, x| p.* += x;
+        n -= 1;
+        last_ticks += st.bin_ticks;
     }
     const bin_ms = @divTrunc(st.bin_ticks, 10_000);
     const t = try a.alloc(i64, n);
     var cols: [tl_metrics.len][]f64 = undefined;
     for (&cols) |*c| c.* = try a.alloc(f64, n);
-    for (st.bins.items, 0..) |b, i| {
+    for (st.bins.items[0..n], 0..) |b, i| {
         t[i] = @as(i64, @intCast(i)) * bin_ms; // zsnag:ok i < 2^22
-        // the bin's length: full, except the last, which ends when the target exited
-        var ticks = st.bin_ticks;
-        if (i == n - 1) if (st.t_end) |e| {
-            ticks = std.math.clamp(e - st.t0.? - @as(i64, @intCast(i)) * st.bin_ticks, 1, st.bin_ticks); // zsnag:ok i < 2^22
-        };
+        const ticks = if (i == n - 1) last_ticks else st.bin_ticks;
         const us = @as(f64, @floatFromInt(ticks)) / 10;
         const cyc = est(b.all, C_CYC);
         const ref = est(b.all, C_REF);
