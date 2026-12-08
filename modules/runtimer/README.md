@@ -18,7 +18,8 @@ Environment (names kept from jobrun): `JOBRUN_TIMEOUT_MS` (kill the tree after t
 default 100). The JSON fields are listed at the top of `runtimer.cs`; `conditions` is the
 `zstrata-map settings` object (null when zstrata-map.exe is not next to this exe).
 
-**The timeline as data (`curves`).** Besides the averages, the JSON line carries the shape of
+**The timeline as data (`curves`, computed by `zstrata-curves.dll`, the suite's one
+implementation in `src/lib/curves.zig`, built next to the exe by `zig build runtimer`).** Besides the averages, the JSON line carries the shape of
 every timeline metric (cores, machine cores, clock, committed and resident memory, GPU) as
 features a program or a model can read without the CSV: start, end, mean, percentiles, the high
 and low with their times, the run cut into at most 12 phases (`flat` at a level, or a `rise` or

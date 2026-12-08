@@ -8,6 +8,8 @@
 //!   l3      chase 3 MiB for 3 s (inside L3)   -> cpu-counters: L3 requests ~ loads, L3 hit rate ~100%
 //!   ram     chase 256 MiB for 3 s             -> cpu-counters: L3 requests ~ LLC misses ~ loads, hit ~0%
 //!   stairs  1, 4, 8, 2, 0 busy threads, 750 ms each -> runtimer curves: 5 flat steps in `cores`
+//!   phases  one thread: 1 s arithmetic, 1 s L3 chase, 1 s RAM chase (prints each start)
+//!                                            -> cpu-counters --curves: 3 flats in IPC and L3 traffic
 //!   churn   3 s busy on one core, a new thread every 25 ms (120 threads)
 //!                                            -> ~1 core, ~3 s CPU, all of it user. runtimer books
 //!                                               ~1.1 s of it as kernel (docs/HYPOTHESES.md H9);
@@ -61,6 +63,40 @@ pub fn main(init: std.process.Init) !void {
             if (count == 0) try io.sleep(.fromMilliseconds(750), .awake);
             for (t[0..count]) |th| th.join();
         }
+    } else if (std.mem.eql(u8, mode, "phases")) {
+        // A known shape for cpu-counters' timeline (H18): one thread, 1 s each of arithmetic
+        // (high IPC, no L3 traffic), an L3 chase (low IPC, L3 hits) and a RAM chase (lowest
+        // IPC, L3 misses). Both rings are built first; each phase's start is printed (ms since
+        // this program's start) so the timeline's steps can be checked against them.
+        const gpa = std.heap.smp_allocator;
+        const t_start = std.Io.Clock.awake.now(io).nanoseconds;
+        var rings: [2][]u32 = undefined;
+        for (&rings, [_]usize{ 3 << 20, 256 << 20 }) |*r, bytes| {
+            r.* = try gpa.alloc(u32, bytes / 4);
+            const perm = try gpa.alloc(u32, bytes / 64);
+            defer gpa.free(perm);
+            @memset(r.*, 0);
+            var prng: std.Random.DefaultPrng = .init(7);
+            chase.link(r.*, perm, bytes / 64, prng.random());
+        }
+        defer for (rings) |r| gpa.free(r);
+        var buf: [256]u8 = undefined;
+        var w = std.Io.File.stdout().writerStreaming(io, &buf);
+        const names = [_][]const u8{ "spin", "l3", "ram" };
+        var p: u32 = 0;
+        for (names, 0..) |name, k| {
+            const now = std.Io.Clock.awake.now(io).nanoseconds;
+            try w.interface.print("phase {s} at {d} ms\n", .{ name, @divTrunc(now - t_start, std.time.ns_per_ms) });
+            const end = now + std.time.ns_per_s;
+            if (k == 0) spinUntil(io, end) else {
+                const r = rings[k - 1];
+                p = chase.walk(r, 0, r.len / 16); // warm: one pass puts it in its layer
+                while (std.Io.Clock.awake.now(io).nanoseconds < end) p = chase.walk(r, p, 100_000);
+            }
+        }
+        std.mem.doNotOptimizeAway(p);
+        try w.interface.print("phase end at {d} ms\n", .{@divTrunc(std.Io.Clock.awake.now(io).nanoseconds - t_start, std.time.ns_per_ms)});
+        try w.interface.flush();
     } else if (std.mem.eql(u8, mode, "hold1g")) {
         const gpa = std.heap.smp_allocator;
         const buf = try gpa.alloc(u8, 1 << 30);

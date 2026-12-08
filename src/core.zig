@@ -22,6 +22,8 @@ pub const Pool = @import("cpu/pool.zig").Pool;
 pub const simd = @import("lib/simd.zig");
 /// The pointer chase shared by map, fit, calib and the GPU's ring (src/lib/chase.zig).
 pub const chase = @import("lib/chase.zig");
+/// A timeline as data (stats, high/low, phases, events), shared with runtimer's DLL.
+pub const curves = @import("lib/curves.zig");
 
 test {
     _ = cpu;

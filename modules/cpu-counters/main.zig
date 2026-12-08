@@ -14,6 +14,7 @@ const std = @import("std");
 /// The suite's shared core: the machine's settings and the verdict on them.
 const sysinfo = @import("core").sysinfo;
 const report = @import("core").report;
+const curves = @import("core").curves;
 
 // ---------------------------------------------------------------- counters we sample
 const Counter = struct { name: []const u8, id: u16, interval: u64, label: []const u8 };
@@ -252,7 +253,15 @@ const State = struct {
     blocks: std.AutoHashMapUnmanaged(Block, BlockStat) = .empty,
     block_weight: f64 = 0, // records that saw the target's user code (each weighs 1)
     lbr_records: u64 = 0,
+    // The timeline: the target's samples by time since its process started (event timestamps,
+    // 100 ns units), in bins of `bin_ticks`; `t_end` is when the root process exited.
+    t0: ?i64 = null,
+    t_end: ?i64 = null,
+    bin_ticks: i64 = 100_000, // 10 ms
+    bins: std.ArrayList(Bin) = .empty,
 };
+/// One time bin of the target's samples: all of them, and those that landed in kernel code.
+const Bin = struct { all: Counts = @splat(0), kernel: Counts = @splat(0) };
 /// One basic block: from the target of one taken branch to the next taken branch.
 const Block = struct { start: u64, end: u64 };
 const BlockStat = struct { passes: u64 = 0, cycles: u64 = 0, mispredicts: u64 = 0, weight: f64 = 0 };
@@ -289,8 +298,11 @@ fn handle(ev: *EVENT_RECORD) !void {
             const pid = st.tid_pid.get(tid) orelse return;
             if (!st.pids.contains(pid)) return;
             st.target[ci] += 1;
+            const bin = try timeBin(h.TimeStamp);
+            if (bin) |b| b.all[ci] += 1;
             if (ip >= 0xFFFF800000000000) {
                 st.kernel[ci] += 1;
+                if (bin) |b| b.kernel[ci] += 1;
                 return;
             }
             const e = try st.ips.getOrPut(st.gpa, ip);
@@ -301,9 +313,14 @@ fn handle(ev: *EVENT_RECORD) !void {
             if ((h.Opcode != 1 and h.Opcode != 3) or d.len < 8) return;
             try st.tid_pid.put(st.gpa, rd(u32, d, 4), rd(u32, d, 0));
         },
-        G_PROCESS => { // Start=1: UniqueProcessKey u64, ProcessId u32, ParentId u32
-            if (h.Opcode != 1 or d.len < 16) return;
+        G_PROCESS => { // Start=1, End=2: UniqueProcessKey u64, ProcessId u32, ParentId u32
+            if ((h.Opcode != 1 and h.Opcode != 2) or d.len < 16) return;
             const pid = rd(u32, d, 8);
+            if (h.Opcode == 2) {
+                if (pid == st.root_pid) st.t_end = h.TimeStamp;
+                return;
+            }
+            if (pid == st.root_pid) st.t0 = h.TimeStamp; // the timeline's zero
             if (pid == st.root_pid or st.pids.contains(rd(u32, d, 12))) try st.pids.put(st.gpa, pid, {});
         },
         G_IMAGE => { // Load=10, DCStart=3: base u64, size u64, pid u32 ... FileName (UTF-16) at 56
@@ -761,6 +778,83 @@ fn where(io: std.Io, a: std.mem.Allocator, sym_h: HANDLE, sym: *SYMBOL_INFOW, co
     return a.print("{f}+0x{x}", .{ mod, ip - im.base });
 }
 
+/// The timeline bin for a target sample at event time `ts`; null before the target started (or
+/// when its start was not in the trace).
+fn timeBin(ts: i64) !?*Bin {
+    const t0 = st.t0 orelse return null;
+    if (ts < t0) return null;
+    const i: usize = @intCast(@divTrunc(ts - t0, st.bin_ticks)); // zsnag:ok ts >= t0, so >= 0
+    if (i >= 1 << 22) return null; // ~11 h at 10 ms bins: memory stays bounded
+    while (st.bins.items.len <= i) try st.bins.append(st.gpa, .{});
+    return &st.bins.items[i];
+}
+
+/// The timeline's metrics, per bin, as the suite's curve features read them (src/lib/curves.zig).
+const tl_metrics = [_]curves.Metric{
+    .{ .key = "cores", .unit = "cores", .floor = 0.10, .decimals = 2 }, // reference cycles / base clock
+    .{ .key = "clock_ghz", .unit = "GHz", .floor = 0.05, .decimals = 2 }, // 0 where the target did not run
+    .{ .key = "ipc", .unit = "instructions/cycle", .floor = 0.05, .decimals = 2 },
+    .{ .key = "l3_requests_per_us", .unit = "1/us", .floor = 1, .decimals = 1 },
+    .{ .key = "llc_misses_per_us", .unit = "1/us", .floor = 1, .decimals = 1 },
+    .{ .key = "branch_misses_per_us", .unit = "1/us", .floor = 1, .decimals = 1 },
+    .{ .key = "kernel_pct", .unit = "% of cycles", .floor = 1, .decimals = 1 },
+};
+
+/// The target's timeline: `--curves` (JSON with the curve features) and `--timeline` (CSV, one
+/// row per bin). Bin times are their starts, in ms since the target's process started; the
+/// last bin is as long as the target ran in it.
+fn writeTimeline(io: std.Io, a: std.mem.Allocator, curves_path: ?[]const u8, csv_path: ?[]const u8, mhz: u32) !void {
+    if (curves_path == null and csv_path == null) return;
+    const n = st.bins.items.len;
+    if (st.t0 == null or n == 0) {
+        report.note("timeline: the target's start or samples were not in the trace; no timeline written\n", .{});
+        return;
+    }
+    const bin_ms = @divTrunc(st.bin_ticks, 10_000);
+    const t = try a.alloc(i64, n);
+    var cols: [tl_metrics.len][]f64 = undefined;
+    for (&cols) |*c| c.* = try a.alloc(f64, n);
+    for (st.bins.items, 0..) |b, i| {
+        t[i] = @as(i64, @intCast(i)) * bin_ms; // zsnag:ok i < 2^22
+        // the bin's length: full, except the last, which ends when the target exited
+        var ticks = st.bin_ticks;
+        if (i == n - 1) if (st.t_end) |e| {
+            ticks = std.math.clamp(e - st.t0.? - @as(i64, @intCast(i)) * st.bin_ticks, 1, st.bin_ticks); // zsnag:ok i < 2^22
+        };
+        const us = @as(f64, @floatFromInt(ticks)) / 10;
+        const cyc = est(b.all, C_CYC);
+        const ref = est(b.all, C_REF);
+        cols[0][i] = if (mhz > 0) ref / (@as(f64, @floatFromInt(mhz)) * us) else 0;
+        cols[1][i] = if (ref > 0 and mhz > 0) cyc / ref * @as(f64, @floatFromInt(mhz)) / 1000 else 0;
+        cols[2][i] = if (cyc > 0) est(b.all, C_INS) / cyc else 0;
+        cols[3][i] = est(b.all, C_L3REQ) / us;
+        cols[4][i] = est(b.all, C_LLCM) / us;
+        cols[5][i] = est(b.all, C_BRM) / us;
+        cols[6][i] = if (cyc > 0) 100 * est(b.kernel, C_CYC) / cyc else 0;
+    }
+    if (curves_path) |path| {
+        var aw: std.Io.Writer.Allocating = .init(a);
+        try aw.writer.print("{{\"bin_ms\":{d},\"base_mhz\":{d},\"t\":\"bin start, ms since the target's process started\",", .{ bin_ms, mhz });
+        var vs: [tl_metrics.len][]const f64 = undefined;
+        for (&vs, cols) |*v, c| v.* = c;
+        try curves.writeJson(a, &aw.writer, t, &vs, &tl_metrics);
+        try aw.writer.writeAll("}\n");
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = aw.written() });
+    }
+    if (csv_path) |path| {
+        var aw: std.Io.Writer.Allocating = .init(a);
+        try aw.writer.writeAll("t_ms");
+        for (tl_metrics) |m| try aw.writer.print(",{s}", .{m.key});
+        try aw.writer.writeAll("\n");
+        for (0..n) |i| {
+            try aw.writer.print("{d}", .{t[i]});
+            for (cols) |c| try aw.writer.print(",{d:.3}", .{c[i]});
+            try aw.writer.writeAll("\n");
+        }
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = aw.written() });
+    }
+}
+
 fn est(c: Counts, i: usize) f64 {
     return @as(f64, @floatFromInt(c[i])) * @as(f64, @floatFromInt(counters[i].interval));
 }
@@ -783,8 +877,12 @@ fn printRow(out: *std.Io.Writer, name: []const u8, c: Counts, total_cycles: f64)
 
 // ---------------------------------------------------------------- main
 const usage =
-    \\usage: zstrata-cpu-counters [-o trace.etl] [-n top] [--label text] [--no-history] [--lbr] [--addr2line go|"cmd {exe}"] -- program args...
+    \\usage: zstrata-cpu-counters [-o trace.etl] [-n top] [--label text] [--no-history] [--lbr] [--addr2line go|"cmd {exe}"]
+    \\                            [--curves out.json] [--timeline out.csv] [--bin-ms 10] -- program args...
     \\       zstrata-cpu-counters history [filter] [-n N]
+    \\--curves writes the run's timeline as curve features (src/lib/curves.zig: phases, highs,
+    \\lows, events) for cores, clock, IPC, L3 requests, RAM misses, branch misses and kernel
+    \\share, in bins of --bin-ms since the target started; --timeline writes the bins as CSV.
     \\Needs an elevated shell and the hypervisor off. See modules/cpu-counters/README.md.
     \\
 ;
@@ -802,6 +900,9 @@ pub fn main(init: std.process.Init) !void {
     var label: []const u8 = "";
     var keep_history = true;
     var lbr = false; // --lbr: also record branch records (hot blocks; traces grow ~10x)
+    var curves_path: ?[]const u8 = null; // --curves: the timeline's curve features (JSON)
+    var timeline_path: ?[]const u8 = null; // --timeline: the timeline itself (CSV)
+    var bin_ms: i64 = 10;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const s = args[i];
@@ -813,6 +914,19 @@ pub fn main(init: std.process.Init) !void {
             label = args[i];
         } else if (std.mem.eql(u8, s, "--lbr")) {
             lbr = true;
+        } else if (std.mem.eql(u8, s, "--curves") and i + 1 < args.len) {
+            i += 1;
+            curves_path = args[i];
+        } else if (std.mem.eql(u8, s, "--timeline") and i + 1 < args.len) {
+            i += 1;
+            timeline_path = args[i];
+        } else if (std.mem.eql(u8, s, "--bin-ms") and i + 1 < args.len) {
+            i += 1;
+            bin_ms = std.fmt.parseInt(i64, args[i], 10) catch 0;
+            if (bin_ms < 1 or bin_ms > 60_000) {
+                std.log.err("--bin-ms takes 1 to 60000\n{s}", .{usage});
+                return error.Usage;
+            }
         } else if (std.mem.eql(u8, s, "--no-history")) {
             keep_history = false;
         } else if (std.mem.eql(u8, s, "-o") and i + 1 < args.len) {
@@ -886,7 +1000,7 @@ pub fn main(init: std.process.Init) !void {
     const exit_code = try code;
 
     // 2. read the trace
-    st = .{ .gpa = a, .root_pid = root };
+    st = .{ .gpa = a, .root_pid = root, .bin_ticks = bin_ms * 10_000 };
     try st.pids.put(a, root, {});
     var lf: EVENT_TRACE_LOGFILEW = .{
         .LogFileName = try w16(a, etl),
@@ -1106,5 +1220,8 @@ pub fn main(init: std.process.Init) !void {
         appendHistory(io, a, hp, r) catch |e| std.log.warn("history not written to {s}: {t}", .{ hp, e });
         try out.print("\nhistory      appended to {s}\n", .{hp});
     }
+    try writeTimeline(io, a, curves_path, timeline_path, mhz);
+    if (curves_path) |p| try out.print("curves       {s} ({d} bins of {d} ms)\n", .{ p, st.bins.items.len, bin_ms });
+    if (timeline_path) |p| try out.print("timeline     {s}\n", .{p});
     try out.flush();
 }

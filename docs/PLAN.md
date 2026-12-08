@@ -309,18 +309,16 @@ sources, and their disagreement is what found H9); the GPU's chase measures othe
 - [x] H14: MIXED. L2 agrees 4/4 (was 1024); L3 5792 2/4, 4870 2/4 (was 4096): the 5792 point
       sits on fit's limit and map's timer reads 2-10% higher (H20, OPEN). Fault R7 (--help) fixed.
 
-**Step 2: one curves implementation (H18)**
-- [ ] `src/lib/curves.zig` (LGPL): stats, high/low with times, median-of-3 + Ramer-Douglas-
-      Peucker phases, dip/spike/blip events, JSON out. Unit tests on synthetic steps, ramps and
-      lone outliers. Exported through the shared DLL (C ABI) for other languages.
-- [ ] runtimer calls it through the DLL and its C# copy is deleted. Check: `stairs` gives the
-      same phases as runtimer's current output (3 runs).
-- [ ] cpu-counters bins its timestamped samples (default 10 ms: ~40 cycle samples per busy core
-      per bin) into GHz x cores, IPC, L3 hit %, LLC misses/s, branch misses per 1k instructions,
-      kernel share, and emits `curves` through the same module, plus an optional timeline CSV.
-- [ ] calib `phases`: 1 s each of spin, `l3` chase, `ram` chase on one thread, printing its
-      own phase times. Prediction: IPC and L3 hit % read as 3 flats, steps within one 10 ms
-      bin; on `stairs`, cycles/s / clock = runtimer's cores within 5%.
+**Step 2: one curves implementation (H18) -- done 2026-12-08**
+- [x] `src/lib/curves.zig` (LGPL, unit tests), exported as `zstrata-curves.dll` (C ABI), built
+      next to runtimer by `zig build runtimer`.
+- [x] runtimer calls the DLL; C# and DLL output identical on 7 of 7 runs, then the C# copy was
+      deleted. A missing DLL gives `"curves":null` and a WARNING.
+- [x] cpu-counters `--curves` / `--timeline` / `--bin-ms`: cores, clock, IPC, L3 requests, RAM
+      misses, branch misses per us, kernel share, from timestamped samples.
+- [x] calib `phases`: 3 flats in L3/RAM rates, steps in one 10 ms bin; IPC only 2 levels (too few
+      instruction samples when IPC is ~0.03). `stairs`: cpu-counters' cores = runtimer's within
+      1-3%. H18 SUPPORTED. New: H21 (the clock slides during RAM-bound work), OPEN.
 
 **Step 3: H19, curves on a real workload (needs a download: ask first)**
 - [ ] The Level 4 input was deleted to free space. Download again: `by_year/2025.csv.gz`

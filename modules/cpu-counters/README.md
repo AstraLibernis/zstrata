@@ -7,7 +7,8 @@ A measuring instrument, not part of any program: point it at a command and it re
 the CPU did while running it, in total and per function, and keeps a history of every run.
 
     zig build cpu-counters -Doptimize=ReleaseSafe     (zig-out/bin/zstrata-cpu-counters.exe)
-    zstrata-cpu-counters [-o trace.etl] [-n top] [--label text] [--lbr] [--no-history] [--addr2line go|"cmd {exe}"] -- program args...
+    zstrata-cpu-counters [-o trace.etl] [-n top] [--label text] [--lbr] [--no-history] [--addr2line go|"cmd {exe}"]
+                         [--curves out.json] [--timeline out.csv] [--bin-ms 10] -- program args...
     zstrata-cpu-counters history [filter] [-n N]
 
 Run it from an elevated shell with the hypervisor off (memory integrity/VBS blocks the counters).
@@ -38,6 +39,17 @@ over-count code with few branches: memset showed 10% instead of 0.6%). Only the 
 is sampled in this mode. A "by line" table sums the blocks per source line. Go binaries carry
 no line info cpu-counters can read: use Go's own `pprof -lines` for Go lines.
 
+**Over time (`--curves`, `--timeline`):** every sample carries its time, so the run can be cut
+into bins (default 10 ms, counted from the target's process start; `--bin-ms`) and read as
+curves: cores (reference cycles / base clock), clock, IPC, L3 requests, RAM misses and branch
+misses per microsecond, kernel share. `--curves` writes their features with the suite's one
+implementation (`src/lib/curves.zig`, the same as runtimer's: phases, highs and lows with
+times, dips, spikes, blips); `--timeline` writes the bins as CSV. 10 ms bins hold ~24
+reference-cycle samples per busy core, ten times finer than runtimer's 100 ms. Limits: IPC
+is noisy where it is very low (one instruction sample is a million instructions: at IPC 0.03 a
+bin has 1-2), so read memory-bound phases from the L3 and RAM rates; the clock reads 0 in a
+bin where the target did not run.
+
 **History:** every run appends one JSON line to `%LOCALAPPDATA%/zstrata/cpu-counters-history.jsonl` (`CPU_COUNTERS_HISTORY`
 overrides): time, `--label`, command, which build (exe size + mtime), working directory, every
 counter above, the top 3 functions, the top 5 hot blocks with `--lbr`, and the CPU.
@@ -48,6 +60,8 @@ runs where over 20% of the machine's cycles were someone else's are marked `!`.
 
 | load | expected | cpu-counters |
 |---|---|---|
+| `phases --curves` (2026-12-08, 3 runs) | 1 s each: arithmetic, L3 chase, RAM chase | IPC flat 1.22 then 0.06; L3 requests 0.1 / 124 / 21 per us; RAM misses 0.1 / 0.1 / 17.6 per us; steps 1000 ms apart as calib printed, each within one 10 ms bin; cores flat 1.00 |
+| `stairs --curves` (3 runs) | 1, 4, 8, 2, 0 threads, 750 ms each | cores flats 0.99 / 3.99 / 7.90-7.96 / 2.00 / 0.00, steps at 740-760 ms; runtimer on the same load 0.98 / 4.00 / 7.88-8.13 / 1.98 / 0.00 |
 | spin1: 3 s busy on one core | ~4.2 GHz max boost | 12.56 G cycles, **4.19 GHz**; reference cycles tick at exactly the 2.42 GHz base |
 | l3: chase 3 MiB | L3 hit ~100% | **99.8%**; L3 requests 1.55x the loads (adjacent-line prefetch) |
 | ram: chase 256 MiB | most requests miss | LLC misses 2.6x the loads (prefetch + page walks); "hits" 21% are those extra requests; clock drops to 3.53 GHz |
