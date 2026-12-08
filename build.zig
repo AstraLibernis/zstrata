@@ -48,6 +48,30 @@ pub fn build(b: *std.Build) void {
     });
     module(b, "map", "The CPU and memory layers, the survey and the check", map_mod, test_step);
 
+    // ---- fit: where each cache really ends, and how to partition data to fit. Exported as
+    // the `fit` module for Zig programs; everything else uses fit.dll (fitlib below).
+    const fit_mod = b.addModule("fit", .{
+        .root_source_file = b.path("modules/fit/fit.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    module(b, "fit", "Cache edges (0.7 s check, saved per machine) and partition plans", fit_mod, test_step);
+
+    // ---- fitlib: fit.dll, the experiments' byproduct, for every other language (C ABI,
+    // fitlib/fit.h). `zig build fitlib` copies fit.dll, fit.lib and fit.pdb to fitlib/bin,
+    // the folder on the user PATH.
+    const dll = b.addLibrary(.{ .name = "fit", .linkage = .dynamic, .root_module = b.createModule(.{
+        .root_source_file = b.path("fitlib/dll.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "fit", .module = fit_mod }},
+    }) });
+    const to_bin = b.addUpdateSourceFiles();
+    to_bin.addCopyFileToSource(dll.getEmittedBin(), "fitlib/bin/fit.dll");
+    to_bin.addCopyFileToSource(dll.getEmittedImplib(), "fitlib/bin/fit.lib");
+    to_bin.addCopyFileToSource(dll.getEmittedPdb(), "fitlib/bin/fit.pdb");
+    b.step("fitlib", "Build fit.dll into fitlib/bin (for Go, Rust, C, any language)").dependOn(&to_bin.step);
+
     // ThreadSanitizer over the map's threaded tests (names start with "cpu"). Needs LLVM,
     // libc and an explicit linux-gnu target, so it only runs on a Linux host.
     const tsan_target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu });
