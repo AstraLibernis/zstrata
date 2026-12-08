@@ -13,9 +13,11 @@
 //!    "phases": [{"k": "flat", "t0", "t1", "v", "spread"} | {"k": "rise"|"fall", "t0", "t1", "v0", "v1"}],
 //!    "events": [{"k": "dip"|"spike"|"blip", "t_ms", "v", "depth", "dur_ms"}]}
 //! Phases come from Ramer-Douglas-Peucker on a median-of-3 copy of the curve (a lone noisy
-//! sample becomes a blip, a step stays sharp); tolerance = max(floor, 5% of the range), doubled
-//! until 12 phases or fewer; flat levels and spreads use the raw samples. A dip or spike is
-//! down-and-back (up-and-back) within 1 s.
+//! sample becomes a blip, a step stays sharp) at tolerance max(floor, 5% of the range), doubled
+//! until 12 phases or fewer, at most twice; a run that still has more is read as the 12 levels
+//! with the least squared error, all flats (H22). Flat levels and spreads use the raw samples.
+//! A dip or spike is down-and-back (up-and-back) within 1 s, or a short level between two
+//! higher (lower) ones.
 const std = @import("std");
 
 pub const Metric = struct {
@@ -28,6 +30,8 @@ pub const Metric = struct {
 };
 
 pub const max_phases = 12;
+/// A long run read as levels: at most this many candidate breakpoints (H22).
+const max_cands = 500;
 /// A dip or spike: down and back (or up and back) within this.
 pub const event_ms = 1000;
 
@@ -169,6 +173,16 @@ fn events(gpa: std.mem.Allocator, w: *std.Io.Writer, t: []const i64, v: []const 
         try list.append(gpa, .{ .t = t[ex], .kind = if (dip) .dip else .spike, .v = sm[ex], .depth = @abs(sm[ex] - a.v0), .dur = t[b.i1] - t[a.i0] });
         p = q - 1;
     }
+    // as levels (a long run, see segment): a short flat with both neighbours higher (lower) by
+    // more than the tolerance
+    if (ph.len >= 3) for (ph[1 .. ph.len - 1], ph[0 .. ph.len - 2], ph[2..]) |m, a, b| {
+        if (a.kind != .flat or m.kind != .flat or b.kind != .flat) continue;
+        if (t[m.i1] - t[m.i0] > event_ms) continue;
+        const dip = a.level - m.level > tol and b.level - m.level > tol;
+        const spike = m.level - a.level > tol and m.level - b.level > tol;
+        if (!(dip or spike)) continue;
+        try list.append(gpa, .{ .t = t[m.i0], .kind = if (dip) .dip else .spike, .v = m.level, .depth = @abs(m.level - a.level), .dur = t[m.i1] - t[m.i0] });
+    };
     // by time; stable, so a blip and a dip at the same time keep this order
     std.sort.insertion(Event, list.items, {}, struct {
         fn lt(_: void, x: Event, y: Event) bool {
@@ -192,8 +206,14 @@ fn smooth(v: []const f64, sm: []f64) void {
     }
 }
 
-/// Phases of `sm` (raw `v` for flat levels) at the smallest tolerance giving at most
-/// `max_phases`; returns that tolerance.
+/// Phases of `sm` (raw `v` for flat levels): the RDP breakpoints at the smallest of tolerance
+/// max(floor, 5% of the range), twice and four times that which gives at most `max_phases`.
+/// Past that a rise or fall would have to move a fifth of the range to be seen at all, so a run
+/// with more structure (H22: a 6 s run with ~30 short gaps read as one flat) is described as the
+/// `max_phases` levels with the least squared error instead, cut at the first tolerance's
+/// breakpoints (dynamic programming): a gap is a short low flat, and what does not fit goes into
+/// a flat's level and spread (its spread shows what it holds). Returns the tolerance events are
+/// judged at: the one the phases were cut at, or for levels the coarsest tried.
 fn segment(gpa: std.mem.Allocator, v: []const f64, sm: []const f64, floor: f64, out: *std.ArrayList(Phase)) !f64 {
     var mx = sm[0];
     var mn = sm[0];
@@ -201,19 +221,118 @@ fn segment(gpa: std.mem.Allocator, v: []const f64, sm: []const f64, floor: f64, 
         mx = @max(mx, x);
         mn = @min(mn, x);
     }
-    var tol = @max(floor, 0.05 * (mx - mn));
+    const tol = @max(floor, 0.05 * (mx - mn));
     const keep = try gpa.alloc(bool, sm.len);
     defer gpa.free(keep);
     var cut: std.ArrayList(usize) = .empty;
     defer cut.deinit(gpa);
-    while (true) {
-        try rdp(gpa, sm, tol, keep);
+    var t = tol;
+    for (0..3) |_| {
+        try rdp(gpa, sm, t, keep);
         cut.clearRetainingCapacity();
         for (keep, 0..) |k, i| if (k) try cut.append(gpa, i);
-        try build(gpa, sm, v, cut.items, tol, out);
-        if (out.items.len <= max_phases) return tol;
-        tol *= 2;
+        try build(gpa, sm, v, cut.items, t, out);
+        if (out.items.len <= max_phases) return t;
+        t *= 2;
     }
+    // the finest breakpoints, but at most max_cands (the fit costs max_phases x their square)
+    t = tol;
+    while (true) : (t *= 2) {
+        try rdp(gpa, sm, t, keep);
+        cut.clearRetainingCapacity();
+        for (keep, 0..) |k, i| if (k) try cut.append(gpa, i);
+        if (cut.items.len <= max_cands) break;
+    }
+
+    // candidate boundaries (each the first sample of a piece): 0, each breakpoint and the sample
+    // after it (so a step can be cut on either side), and the end
+    var cand: std.ArrayList(usize) = .empty;
+    defer cand.deinit(gpa);
+    try cand.append(gpa, 0);
+    for (cut.items[1 .. cut.items.len - 1]) |i| {
+        for ([2]usize{ i, i + 1 }) |b| {
+            if (b > cand.items[cand.items.len - 1] and b < sm.len) try cand.append(gpa, b);
+        }
+    }
+    try cand.append(gpa, sm.len);
+    const c = cand.items;
+    const m = c.len;
+    const n_lv = @min(max_phases, m - 1); // levels; fewer only if the breakpoints were thinned to that
+    const pre = try gpa.alloc(Sums, sm.len + 1);
+    defer gpa.free(pre);
+    pre[0] = @splat(0);
+    for (sm, 0..) |y, i| pre[i + 1] = pre[i] + Sums{ 1, y, y * y };
+    // err[k*m + q]: the least squared error of k+1 levels over samples c[0] ..< c[q]; from[]: the
+    // boundary before the last of them
+    const err = try gpa.alloc(f64, max_phases * m);
+    defer gpa.free(err);
+    const from = try gpa.alloc(usize, max_phases * m);
+    defer gpa.free(from);
+    @memset(err, std.math.inf(f64));
+    @memset(from, 0);
+    for (1..m) |q| err[q] = sse(pre, c[0], c[q]);
+    for (1..n_lv) |k| {
+        for (k + 1..m) |q| {
+            for (k..q) |p| {
+                const e = err[(k - 1) * m + p] + sse(pre, c[p], c[q]);
+                if (e < err[k * m + q]) {
+                    err[k * m + q] = e;
+                    from[k * m + q] = p;
+                }
+            }
+        }
+    }
+    var bound: [max_phases + 1]usize = undefined;
+    var q = m - 1;
+    var k: usize = n_lv;
+    while (k > 0) {
+        k -= 1;
+        bound[k + 1] = c[q];
+        q = from[k * m + q];
+    }
+    bound[0] = 0;
+
+    out.clearRetainingCapacity();
+    for (bound[0..n_lv], bound[1 .. n_lv + 1], 0..) |a, e, j| {
+        const ls = levelSpread(v[a..e]);
+        const last = if (j == n_lv - 1) e - 1 else e; // phases meet: one ends where the next starts
+        if (out.items.len > 0 and @abs(out.items[out.items.len - 1].level - ls[0]) <= tol) {
+            const prev = &out.items[out.items.len - 1];
+            const all = levelSpread(v[prev.i0..e]);
+            prev.i1 = last;
+            prev.level = all[0];
+            prev.spread = all[1];
+            continue;
+        }
+        try out.append(gpa, .{ .kind = .flat, .i0 = a, .i1 = last, .v0 = sm[a], .v1 = sm[last], .level = ls[0], .spread = ls[1] });
+    }
+    return tol * 4; // events are judged at the coarsest tolerance tried: noise is not a blip
+}
+
+/// Running sums: n, y, yy.
+const Sums = @Vector(3, f64);
+
+/// Squared error of samples a ..< b around their mean.
+fn sse(pre: []const Sums, a: usize, b: usize) f64 {
+    const s = pre[b] - pre[a];
+    return @max(0, s[2] - s[1] * s[1] / s[0]);
+}
+
+/// A stretch of the curve and the sample in it farthest from the straight line between its ends.
+const Seg = struct { a: usize, b: usize, dev: f64, worst: usize };
+
+fn farthest(v: []const f64, a: usize, b: usize) Seg {
+    var s: Seg = .{ .a = a, .b = b, .dev = 0, .worst = a };
+    if (b - a < 2) return s;
+    for (a + 1..b) |i| {
+        const line = v[a] + (v[b] - v[a]) * @as(f64, @floatFromInt(i - a)) / @as(f64, @floatFromInt(b - a));
+        const dist = @abs(v[i] - line);
+        if (dist > s.dev) {
+            s.dev = dist;
+            s.worst = i;
+        }
+    }
+    return s;
 }
 
 /// Ramer-Douglas-Peucker: mark the breakpoints (first and last included); time is the sample
@@ -226,23 +345,11 @@ fn rdp(gpa: std.mem.Allocator, v: []const f64, tol: f64, keep: []bool) !void {
     defer todo.deinit(gpa);
     try todo.append(gpa, .{ 0, v.len - 1 });
     while (todo.pop()) |ab| {
-        const a = ab[0];
-        const b = ab[1];
-        if (b - a < 2) continue;
-        var worst: ?usize = null;
-        var far = tol;
-        for (a + 1..b) |i| {
-            const line = v[a] + (v[b] - v[a]) * @as(f64, @floatFromInt(i - a)) / @as(f64, @floatFromInt(b - a));
-            const dist = @abs(v[i] - line);
-            if (dist > far) {
-                far = dist;
-                worst = i;
-            }
-        }
-        const wi = worst orelse continue;
-        keep[wi] = true;
-        try todo.append(gpa, .{ a, wi });
-        try todo.append(gpa, .{ wi, b });
+        const s = farthest(v, ab[0], ab[1]);
+        if (s.dev <= tol) continue;
+        keep[s.worst] = true;
+        try todo.append(gpa, .{ s.a, s.worst });
+        try todo.append(gpa, .{ s.worst, s.b });
     }
 }
 
@@ -266,15 +373,17 @@ fn build(gpa: std.mem.Allocator, v: []const f64, raw: []const f64, cut: []const 
     const one = [2]usize{ cut[0], cut[0] }; // a single sample: one flat phase
     const cuts = if (cut.len == 1) one[0..] else cut;
     for (cuts[0 .. cuts.len - 1], cuts[1..]) |a, b| {
-        if (@abs(v[b] - v[a]) <= tol) {
+        const v0 = v[a];
+        const v1 = v[b];
+        if (@abs(v1 - v0) <= tol) {
             const ls = levelSpread(raw[a .. b + 1]);
-            const ph: Phase = .{ .kind = .flat, .i0 = a, .i1 = b, .v0 = v[a], .v1 = v[b], .level = ls[0], .spread = ls[1] };
+            const ph: Phase = .{ .kind = .flat, .i0 = a, .i1 = b, .v0 = v0, .v1 = v1, .level = ls[0], .spread = ls[1] };
             if (out.items.len > 0) {
                 const prev = &out.items[out.items.len - 1];
                 if (prev.kind == .flat and @abs(prev.level - ph.level) <= tol) {
                     const all = levelSpread(raw[prev.i0 .. b + 1]);
                     prev.i1 = b;
-                    prev.v1 = v[b];
+                    prev.v1 = v1;
                     prev.level = all[0];
                     prev.spread = all[1];
                     continue;
@@ -282,12 +391,12 @@ fn build(gpa: std.mem.Allocator, v: []const f64, raw: []const f64, cut: []const 
             }
             try out.append(gpa, ph);
         } else {
-            const kind: Kind = if (v[b] > v[a]) .rise else .fall;
+            const kind: Kind = if (v1 > v0) .rise else .fall;
             if (out.items.len > 0 and out.items[out.items.len - 1].kind == kind) {
                 const prev = &out.items[out.items.len - 1];
                 prev.i1 = b;
-                prev.v1 = v[b];
-            } else try out.append(gpa, .{ .kind = kind, .i0 = a, .i1 = b, .v0 = v[a], .v1 = v[b], .level = 0, .spread = 0 });
+                prev.v1 = v1;
+            } else try out.append(gpa, .{ .kind = kind, .i0 = a, .i1 = b, .v0 = v0, .v1 = v1, .level = 0, .spread = 0 });
         }
     }
 }
@@ -326,6 +435,42 @@ test "a short dip and recovery is a dip event; a ramp is one rise" {
     defer std.testing.allocator.free(j);
     try std.testing.expect(std.mem.find(u8, j, "{\"k\":\"dip\",\"t_ms\":500,\"v\":6.00,\"depth\":2.00,\"dur_ms\":400}") != null);
     try std.testing.expect(std.mem.find(u8, j, "{\"k\":\"rise\",\"t0\":1400,\"t1\":2900,\"v0\":8.00,\"v1\":18.00}") != null);
+}
+
+test "a long run with more gaps than phases keeps its biggest gaps (H22)" {
+    // 8 cores for 6 s with eleven 30 ms gaps to 1 core and one 100 ms gap: more than 12 phases
+    // at a fifth of the range. Raising the tolerance further read this as one flat at 7.46; as
+    // levels, the 100 ms gap and four of the others are short flats at 1 core.
+    var v: [600]f64 = undefined;
+    for (&v, 0..) |*x, i| {
+        const in_gap = (i % 50 >= 20 and i % 50 < 23) or (i >= 300 and i < 310);
+        x.* = if (in_gap) 1 else 8;
+    }
+    var t: [v.len]i64 = undefined;
+    for (&t, 0..) |*x, i| x.* = @intCast(i * 10);
+    const j = try testJson(&t, &v, cores);
+    defer std.testing.allocator.free(j);
+    try std.testing.expectEqual(@as(usize, 5), std.mem.count(u8, j, "\"v\":1.00,\"spread\":0.00"));
+    try std.testing.expect(std.mem.find(u8, j, "{\"k\":\"flat\",\"t0\":3000,\"t1\":3100,\"v\":1.00,\"spread\":0.00}") != null);
+}
+
+test "a long noisy run is still at most 12 phases" {
+    // 20000 samples of noise between 0 and 8 cores: thousands of breakpoints, thinned to
+    // max_cands before the levels are fitted
+    const v = try std.testing.allocator.alloc(f64, 20000);
+    defer std.testing.allocator.free(v);
+    const t = try std.testing.allocator.alloc(i64, v.len);
+    defer std.testing.allocator.free(t);
+    var prng: std.Random.DefaultPrng = .init(7);
+    const r = prng.random();
+    for (v, t, 0..) |*x, *ti, i| {
+        x.* = 8 * r.float(f64);
+        ti.* = @intCast(i * 10); // zsnag:ok i < 20000
+    }
+    const j = try testJson(t, v, cores);
+    defer std.testing.allocator.free(j);
+    try std.testing.expect(std.mem.count(u8, j, "\"k\":") - std.mem.count(u8, j, "\"k\":\"blip\"") -
+        std.mem.count(u8, j, "\"k\":\"dip\"") - std.mem.count(u8, j, "\"k\":\"spike\"") <= max_phases);
 }
 
 test "empty and single-sample curves" {

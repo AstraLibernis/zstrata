@@ -331,7 +331,7 @@ sources, and their disagreement is what found H9); the GPU's chase measures othe
       Rust tuned, Go exp03, DuckDB exp05; and Rust's first try (2.1 s) as a slow reference.
 - [x] Each under runtimer (sampling 100 ms, then 25 ms) and cpu-counters (10 ms bins).
       3 runs each after a warm-up, every run referee-checked (70 of 70 CORRECT). Script:
-      `lab/weather/exp/h19.ps1`. H19 MIXED; new: R8 (fixed), H22, H23.
+      `lab/weather/exp/h19.ps1`. H19 MIXED; new: R8 (fixed), H22 (fixed: levels), H23.
       Predictions: (a) both instruments find the same phases: read (I/O, ~0.3 s floor from
       exp03), parse on every core, merge, write, with boundaries within one runtimer sample of
       each other; (b) at 25 ms runtimer's cores curve is mostly blips (Windows' 15.6 ms
