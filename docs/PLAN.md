@@ -252,6 +252,25 @@ the same on both. Tools may be in any language (C, C# where they reach the OS be
       non-Zig modules; history marks `~` when conditions changed. (Check markers: not per run,
       a marker set costs seconds.)
 
+## S12 The suite tests itself (branch `windows`, 2026-12-08)
+**Owner:** with the modules combined, the suite is checked the lab way: each module against
+its known loads, then the modules measuring each other; every disagreement becomes a
+hypothesis in [`HYPOTHESES.md`](HYPOTHESES.md). Machine settings stay as they are (no large
+pages, no policy changes for the sake of a probe).
+
+- [x] Run-down of every module against calib; faults R1-R6 fixed; H1-H12 tested
+      (commits 5554e48, f0a8d9d).
+- [x] H13 (MIXED: steadier, 6 MiB still 28%; H14 and H15 left OPEN): map's chase probe takes the median over 3 buffers in the L2-to-RAM band and
+      writes the spread. Predictions: the 6 MiB point varies <= 10% over 4 runs; fit's L3
+      edge read from map's CSV equals its own quick check; chase probe <= ~15 s.
+- [x] Final run-down (all match their calibration tables): every module against calib again, and one full map run (with its
+      check), to show none of the fixes moved a calibrated reading.
+- [x] Close: a summary at the top of HYPOTHESES.md, commit, push.
+
+**Stopping point:** after the final run-down. New faults found in it (errors, wrong output)
+get fixed or written up before stopping; new *hypotheses* found in it are written into
+HYPOTHESES.md as OPEN, with a prediction, and left for a later session, not chased now.
+
 ## Later (not started)
 - Run the new rows on Linux (lds4, mem4, wait, batch, spawn-join-1mib, roundtrip splits have
   Windows numbers only)

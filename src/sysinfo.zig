@@ -21,6 +21,28 @@ const is_x86 = builtin.cpu.arch == .x86_64 or builtin.cpu.arch == .x86;
 
 const Leaf = struct { a: u32, b: u32, c: u32, d: u32 };
 
+/// Size in bytes of the data (or unified) cache at `level` as CPUID reports it (Intel leaf 4,
+/// AMD 0x8000001D); null when not x86 or not reported.
+pub fn cacheBytes(level: u32) ?u64 {
+    if (!is_x86) return null;
+    const v = cpuid(0, 0);
+    const amd = v.b == 0x6874_7541; // "Auth"
+    if (amd and cpuid(0x8000_0000, 0).a < 0x8000_001D) return null;
+    const leaf: u32 = if (amd) 0x8000_001D else 4;
+    var sub: u32 = 0;
+    while (sub < 16) : (sub += 1) {
+        const c = cpuid(leaf, sub);
+        const kind = c.a & 0x1f;
+        if (kind == 0) return null;
+        if (kind == 2 or (c.a >> 5) & 0x7 != level) continue; // skip instruction caches
+        const ways: u64 = ((c.b >> 22) & 0x3ff) + 1;
+        const parts: u64 = ((c.b >> 12) & 0x3ff) + 1;
+        const line: u64 = (c.b & 0xfff) + 1;
+        return ways * parts * line * (@as(u64, c.c) + 1);
+    }
+    return null;
+}
+
 fn cpuid(leaf: u32, sub: u32) Leaf {
     if (!is_x86) return .{ .a = 0, .b = 0, .c = 0, .d = 0 };
     var a: u32 = undefined;

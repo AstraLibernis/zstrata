@@ -5,6 +5,16 @@ the known loads (`zstrata-calib`), then the modules measure each other, and ever
 disagreement becomes a hypothesis with a prediction and a test. Refuted ideas stay: they are
 results too. Same layout as the etiquette lab's register.
 
+**Summary (S12, closed 2026-12-08):** every module reads its known loads correctly, before
+and after the fixes. The modules measuring each other found six faults (R1-R6, fixed) and
+fifteen hypotheses. The main results:
+1. runtimer's user/kernel split is wrong for short-lived threads; its total is right (H9).
+2. Near a cache's edge, latency depends on which physical pages a buffer gets (H2). fit and
+   map now take the median of 3 buffers (H11, H13); the edge stays soft in hardware, and
+   code should keep random access well inside a layer (tuning rule at the end).
+3. map's check now catches a disturbance that ends between two readings (R6).
+Open: H14 (map's grid), H15 (runtimer's clock average).
+
 Verdicts: **SUPPORTED**, **REFUTED**, **MIXED**, **INCONCLUSIVE**, **OPEN** (not tested yet).
 Machine: Surface Pro 7+ (i5-1135G7, 4 cores / 8 threads, 8 MiB L3, 8 GB), on AC, Best
 performance, hypervisor off; the conditions line of every run said so. Raw data:
@@ -49,7 +59,7 @@ performance, hypervisor off; the conditions line of every run said so. Raw data:
 | H10 | a persistent thread team in map (threads made once, reused for every timing) would make map's run much faster | cpu-counters on map's alu probe | real overhead about 3% (kernel 1.7%, thread start-up 1.3%); the "40% kernel" was H9's phantom | CLOSED: not worth the rewrite; the expected gain was an instrument artifact |
 | H11 | timing each point past L1 on several separately allocated buffers and taking the median steadies fit's edges (prediction: L2 and L3 edge spread <= 10% over 12 checks; check <= 2 s) | 12 checks with 5 buffers, then 12 with 3 | 5 buffers: L2 1280 KiB 12/12, L3 5792 KiB 11/12 (one 6888), 3.1 s. **3 buffers: L2 1280 and L3 5792 KiB in 12 of 12, 1.9 s** (was 0.7 s with L3 spread 41%, L2 25%) | SUPPORTED: fit uses 3 |
 | H12 | interpolating where the latency crosses 1.5x (between two grid points) removes the grid-step jumps | fit's tests on real sweeps | L1 came out 52-53 KiB, past the hardware's 48 KiB: a hard edge is a jump, not a slope, and the line across it overestimates | REFUTED: a plan must not count on room that is not there; fit keeps the last measured size still fast |
-| H13 | map's chase probe would give a steady L2-to-RAM curve with the same median over 3 buffers per point (today one buffer per size: 6 MiB read 15-29 ns across runs) | not run yet: about 3x the chase probe's 7.5 s in that band | | OPEN |
+| H13 | map's chase probe gives a steady L2-to-RAM curve with the median over 3 buffers per size in the band 640 KiB-32 MiB, plus min/max rows (predictions: 6 MiB within 10% over 4 runs; fit's L3 edge from map's CSV = its quick check; probe <= 15 s) | 4 runs of `--only chase`, nothing else running | 10 of 12 band points within 1-3% across runs; **6 MiB 16.7-21.4 ns (28%, was ~90%), 8 MiB 20% (was ~40%)**; probe 10.3 s (was 7.5). fit from map: L2 1024, L3 4096 KiB vs quick check 1280 / 5792 | MIXED: much steadier, but the two points on L3's soft edge still wander; the fit disagreement is the grid (H14), not placement |
 
 ## What this changes in practice
 
@@ -61,3 +71,32 @@ performance, hypervisor off; the conditions line of every run said so. Raw data:
   Before, such a run was passed as clean.
 - **Don't run anything heavy beside a measurement**, including our own builds: H3 and H4 were
   both caused by that.
+| H14 | fit's edges read from map's CSV disagree with fit's quick check because map's sweep steps 1.5x and 2x and never measures at the caches' own sizes (no 1280 KiB or 8 MiB point; fit adds both and steps 2^(1/4)), so the edge can only land on map's coarse grid (prediction: adding the label sizes and quarter-octave steps inside the band makes the two agree) | not run (stopping rule) | | OPEN |
+| H15 | runtimer's `mhz_avg` is the machine's clock averaged over every sample, idle ones included, so a mostly idle program shows a low clock (hold1g: 1737 MHz) that says nothing about the speed it ran at (prediction: weighting each sample by the job's busy cores gives ~4.1 GHz for hold1g and leaves spin1/spin8 unchanged) | not run (stopping rule) | | OPEN |
+
+## Final run-down (after every fix above)
+
+| module | readings | same as the calibration tables? |
+|---|---|---|
+| runtimer | spin1 0.99 cores 4113 MHz; spin8 7.82 cores 3830 MHz; hold1g 1028 MB, 263,555 faults; churn 3.0 s CPU with 1.05 s booked as kernel (H9) | yes |
+| cpu-counters | spin1 4.18 GHz; l3 hit 99.8%; ram 3.52 GHz, hit 20.2%; hold1g 1.01 GB, kernel 40%; churn kernel 0.4% | yes |
+| fit, fit.dll | L2 1280, L3 5792 KiB; 512 partitions for the etiquette plan; the DLL reads the same | yes |
+| map | full run 32 s (3 s more for H13), 217 rows, markers moved 0.9%, not disturbed, no warnings | yes |
+
+## The edge is hardware; staying off it is code (2026-12-08)
+
+Asked: is the noise at L3's edge something code cannot improve? The noise itself, yes: L2 and
+L3 place lines by physical address, Windows chooses the physical pages, and no language can
+pick them (large pages would; not used, by choice). What code controls is whether its data
+sits there. Measured on this machine (H13, median of 3 buffers, 4 runs):
+
+| random-access working set | ns per load | run-to-run spread |
+|---|---|---|
+| up to ~640 KiB (half of L2) | ~4.5 | none |
+| 2-4 MiB (well inside L3) | 11-12.8 | 1-3% |
+| **6-8 MiB (L3's edge)** | **17-36** | **20-28%** |
+| 16 MiB and up (RAM) | 84-105 | 1-3% |
+
+**Tuning rule:** keep randomly accessed data well inside a layer: under about half of L3 at
+most, ideally under half of L2, which is what fit's partition plans aim for. Walk memory in
+order where possible: the prefetcher hides most latency whatever the placement.

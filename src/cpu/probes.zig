@@ -18,6 +18,7 @@
 const std = @import("std");
 const host = @import("host.zig");
 const report = @import("../report.zig");
+const sysinfo = @import("../sysinfo.zig");
 const Pool = @import("pool.zig").Pool;
 
 test {
@@ -295,20 +296,56 @@ fn sizes(buf: []u64, max: u64) []u64 {
     return buf[0..n];
 }
 
+/// Buffers timed per size in the placement band (see `probeChase`).
+pub const placements = 3;
+
+/// Where page placement moves a chase: from half of L2 to 4x L3 (CPUID sizes; 256 KiB to
+/// 64 MiB if unknown). L1 is indexed inside one page, so placement cannot matter below; far
+/// past L3 every load goes to RAM whatever the placement.
+fn placementBand() [2]u64 {
+    const l2 = sysinfo.cacheBytes(2) orelse 512 << 10;
+    const l3 = sysinfo.cacheBytes(3) orelse 16 << 20;
+    return .{ l2 / 2, l3 * 4 };
+}
+
+/// ns per load for a random cycle through `s` bytes, on a fresh buffer.
+fn chaseOnce(gpa: std.mem.Allocator, ring: []u32, rng: std.Random, quick: bool) !f64 {
+    @memset(ring, 0);
+    try buildRing(gpa, ring, rng, line_u32);
+    var start: u32 = 0;
+    const ctx: ChaseCtx = .{ .ring = ring, .start = &start };
+    var n: u64 = 1024;
+    const ns = try measure(1, ChaseCtx, &ctx, chaseWork, &n, quick);
+    return ns / @as(f64, @floatFromInt(n));
+}
+
+/// Dependent-load latency from 4 KiB to 1 GiB. In the placement band each size is timed on
+/// `placements` buffers held at once (so each has its own physical pages) and the median is
+/// the `latency` row, with `latency-min` and `latency-max` beside it. L2 and L3 are indexed by
+/// physical address, so which pages a buffer gets decides how its lines collide: at 6 MiB on
+/// the Surface, single buffers read 15-29 ns across runs (docs/HYPOTHESES.md H2, H13).
 pub fn probeChase(gpa: std.mem.Allocator, out: *std.Io.Writer, quick: bool) !void {
     const max: u64 = if (quick) 1 << 20 else 1 << 30;
+    const band = placementBand();
     var buf: [64]u64 = undefined;
     var rng = std.Random.DefaultPrng.init(7);
     for (sizes(&buf, max)) |s| {
-        const ring = try gpa.alloc(u32, s / 4);
-        defer gpa.free(ring);
-        @memset(ring, 0);
-        try buildRing(gpa, ring, rng.random(), line_u32);
-        var start: u32 = 0;
-        const ctx: ChaseCtx = .{ .ring = ring, .start = &start };
-        var n: u64 = 1024;
-        const ns = try measure(1, ChaseCtx, &ctx, chaseWork, &n, quick);
-        try report.write(out, .{ .device = "cpu", .probe = "chase", .variant = "latency", .x = @floatFromInt(s), .value = ns / @as(f64, @floatFromInt(n)), .unit = "ns", .ns = ns });
+        const k: usize = if (s >= band[0] and s <= band[1]) placements else 1;
+        var rings: [placements][]u32 = undefined;
+        var made: usize = 0;
+        defer for (rings[0..made]) |r| gpa.free(r);
+        var ns: [placements]f64 = undefined;
+        while (made < k) : (made += 1) {
+            rings[made] = try gpa.alloc(u32, s / 4);
+            ns[made] = try chaseOnce(gpa, rings[made], rng.random(), quick);
+        }
+        const x: f64 = @floatFromInt(s);
+        std.mem.sortUnstable(f64, ns[0..k], {}, std.sort.asc(f64));
+        try report.write(out, .{ .device = "cpu", .probe = "chase", .variant = "latency", .x = x, .value = ns[k / 2], .unit = "ns", .ns = 0 });
+        if (k > 1) {
+            try report.write(out, .{ .device = "cpu", .probe = "chase", .variant = "latency-min", .x = x, .value = ns[0], .unit = "ns", .ns = 0 });
+            try report.write(out, .{ .device = "cpu", .probe = "chase", .variant = "latency-max", .x = x, .value = ns[k - 1], .unit = "ns", .ns = 0 });
+        }
     }
 }
 
