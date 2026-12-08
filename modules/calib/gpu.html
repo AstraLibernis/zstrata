@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html><body style="margin:0">
+<canvas id="c" width="1920" height="1080"></canvas>
+<script>
+// GPU calibration load: a deliberately heavy fragment shader redrawn every frame.
+const gl = document.getElementById('c').getContext('webgl2');
+const vs = `#version 300 es
+in vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }`;
+const fs = `#version 300 es
+precision highp float; uniform float t; out vec4 o;
+void main() {
+  vec2 uv = gl_FragCoord.xy / 1000.0; float a = 0.0;
+  for (int i = 0; i < 400; i++) { a += sin(uv.x * float(i) + t) * cos(uv.y * float(i) - t); }
+  o = vec4(fract(a), 0.5, 0.5, 1.0);
+}`;
+function sh(type, src) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; }
+const pr = gl.createProgram();
+gl.attachShader(pr, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, fs));
+gl.linkProgram(pr); gl.useProgram(pr);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+const loc = gl.getAttribLocation(pr, 'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+const tl = gl.getUniformLocation(pr, 't');
+function frame(ts) { gl.uniform1f(tl, ts / 1000); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); gl.finish(); requestAnimationFrame(frame); }
+requestAnimationFrame(frame);
+</script></body></html>

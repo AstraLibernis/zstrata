@@ -7,6 +7,7 @@
 //!   hold1g  touch 1 GiB, hold it 3 s, idle   -> ~1024 MB private + working set, ~0 cores busy
 //!   l3      chase 3 MiB for 3 s (inside L3)   -> pmc: L3 requests ~ loads, L3 hit rate ~100%
 //!   ram     chase 256 MiB for 3 s             -> pmc: L3 requests ~ LLC misses ~ loads, hit ~0%
+//! gpu.html (open in headless Edge under zstrata-run): a WebGL shader load -> GPU busy, in the job
 const std = @import("std");
 
 const secs = 3;
