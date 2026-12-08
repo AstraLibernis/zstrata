@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AstraLibernis
 
-//! pmc: run a command and report its CPU hardware counters, in total and per function.
+//! cpu-counters: run a command and report the CPU's own counters (its performance monitoring
+//! counters, PMCs) while it runs, in total and per function. Formerly `pmc`.
 //!
-//!   pmc [-o trace.etl] [-n top] -- program args...
+//!   zstrata-cpu-counters [-o trace.etl] [-n top] -- program args...
 //!
 //! Windows' kernel samples the counters (via the built-in wpr.exe); this program launches
 //! the target, then reads the trace and adds up the samples that landed in the target's
@@ -57,7 +58,7 @@ fn profile(comptime lbr: bool) []const u8 {
     if (lbr) s = s ++ "<LastBranch><Events><Event Value=\"PmcInterrupt\"/></Events></LastBranch>";
     s = s ++
         \\</HardwareCounter>
-        \\<Profile Id="pmc.Verbose.File" Name="pmc" Description="pmc" LoggingMode="File" DetailLevel="Verbose"><Collectors>
+        \\<Profile Id="cpucounters.Verbose.File" Name="cpucounters" Description="zstrata cpu-counters" LoggingMode="File" DetailLevel="Verbose"><Collectors>
         \\<SystemCollectorId Value="SC"><SystemProviderId Value="SP"/><HardwareCounterId Value="HC"/></SystemCollectorId>
         \\</Collectors></Profile></Profiles></WindowsPerformanceRecorder>
         \\
@@ -403,8 +404,8 @@ const Pending = struct { ip: u64, img: usize, c: Counts };
 
 // ---------------------------------------------------------------- history
 // Every measurement appends one JSON line to the history file (default: %LOCALAPPDATA%/zstrata/
-// pmc-history.jsonl; PMC_HISTORY overrides; --no-history skips), so patterns show up over time, not
-// only per run. `pmc history [filter] [-n N]` reads it back.
+// cpu-counters-history.jsonl; CPU_COUNTERS_HISTORY overrides; --no-history skips), so patterns
+// show up over time, not only per run. `zstrata-cpu-counters history [filter] [-n N]` reads it back.
 
 const TopFn = struct { name: []const u8, pct: f64 };
 const HotBlock = struct { where: []const u8, pct: f64, cycles_per_pass: f64, bytes: u64 };
@@ -433,7 +434,7 @@ const Rec = struct {
     top: []const TopFn = &.{},
     hot: []const HotBlock = &.{}, // --lbr: the hottest straight-line blocks
     cpu: []const u8 = "",
-    pmc: u32 = 2, // history format version
+    pmc: u32 = 2, // history format version (field name kept so older lines still read)
 };
 
 fn isoNow(io: std.Io, a: std.mem.Allocator) ![]const u8 {
@@ -447,14 +448,15 @@ fn isoNow(io: std.Io, a: std.mem.Allocator) ![]const u8 {
     });
 }
 
-/// PMC_HISTORY, else %LOCALAPPDATA%/zstrata/pmc-history.jsonl (outside the build output, so a
+/// CPU_COUNTERS_HISTORY (or the old PMC_HISTORY), else %LOCALAPPDATA%/zstrata/cpu-counters-history.jsonl (outside the build output, so a
 /// rebuild or `zig-out` cleanup never loses it), else history.jsonl next to the exe.
 fn historyPath(io: std.Io, a: std.mem.Allocator, environ: std.process.Environ) ![]const u8 {
+    if (environ.getAlloc(a, "CPU_COUNTERS_HISTORY")) |p| return p else |_| {}
     if (environ.getAlloc(a, "PMC_HISTORY")) |p| return p else |_| {}
     if (environ.getAlloc(a, "LOCALAPPDATA")) |base| {
         const dir = try std.Io.Dir.path.join(a, &.{ base, "zstrata" });
         if (std.Io.Dir.cwd().createDirPath(io, dir)) {
-            return std.Io.Dir.path.join(a, &.{ dir, "pmc-history.jsonl" });
+            return std.Io.Dir.path.join(a, &.{ dir, "cpu-counters-history.jsonl" });
         } else |e| std.log.warn("cannot create {s} ({t}); history goes next to the exe", .{ dir, e });
     } else |_| {}
     const dir = try std.process.executableDirPathAlloc(io, a);
@@ -472,7 +474,7 @@ fn appendHistory(io: std.Io, a: std.mem.Allocator, path: []const u8, r: Rec) !vo
     try w.interface.flush();
 }
 
-/// `pmc history [filter] [-n N]`: the last N matching runs, then a summary per program.
+/// `zstrata-cpu-counters history [filter] [-n N]`: the last N matching runs, then a summary per program.
 fn showHistory(io: std.Io, a: std.mem.Allocator, environ: std.process.Environ, args: []const [:0]const u8) !void {
     var filter: []const u8 = "";
     var last: usize = 20;
@@ -732,7 +734,7 @@ pub fn main(init: std.process.Init) !void {
 
     if (args.len > 1 and std.mem.eql(u8, args[1], "history")) return showHistory(io, a, init.minimal.environ, args[2..]);
 
-    var etl: []const u8 = "pmc.etl";
+    var etl: []const u8 = "cpu-counters.etl";
     var top: usize = 15;
     var addr2line: ?[]const u8 = null;
     var label: []const u8 = "";
@@ -763,7 +765,7 @@ pub fn main(init: std.process.Init) !void {
         } else break;
     }
     if (i >= args.len) {
-        std.log.err("usage: pmc [-o trace.etl] [-n top] [--label text] [--no-history] [--lbr] [--addr2line go|\"cmd {{exe}}\"] -- program args...\n       pmc history [filter] [-n N]", .{});
+        std.log.err("usage: zstrata-cpu-counters [-o trace.etl] [-n top] [--label text] [--no-history] [--lbr] [--addr2line go|\"cmd {{exe}}\"] -- program args...\n       zstrata-cpu-counters history [filter] [-n N]", .{});
         return error.Usage;
     }
 

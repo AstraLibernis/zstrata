@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AstraLibernis
 
-//! zstrata-calib: known loads for calibrating the instruments (run, pmc). Usage: zstrata-calib <mode>
+//! zstrata-calib: known loads for calibrating the instruments (run, cpu-counters). Usage: zstrata-calib <mode>
 //!   spin1   one thread busy for 3 s          -> jobrun should report ~1 core busy, ~3 s CPU
 //!   spin8   8 threads busy for 3 s           -> ~8 cores busy (4 cores x 2 hyperthreads), ~24 s CPU
 //!   hold1g  touch 1 GiB, hold it 3 s, idle   -> ~1024 MB private + working set, ~0 cores busy
-//!   l3      chase 3 MiB for 3 s (inside L3)   -> pmc: L3 requests ~ loads, L3 hit rate ~100%
-//!   ram     chase 256 MiB for 3 s             -> pmc: L3 requests ~ LLC misses ~ loads, hit ~0%
+//!   l3      chase 3 MiB for 3 s (inside L3)   -> cpu-counters: L3 requests ~ loads, L3 hit rate ~100%
+//!   ram     chase 256 MiB for 3 s             -> cpu-counters: L3 requests ~ LLC misses ~ loads, hit ~0%
 //! gpu.html (open in headless Edge under zstrata-run): a WebGL shader load -> GPU busy, in the job
 const std = @import("std");
 
@@ -46,7 +46,7 @@ pub fn main(init: std.process.Init) !void {
 }
 
 /// Chase a random cycle through `bytes` (one u32 per 64-byte line) for `secs` seconds, then print
-/// the number of loads, so pmc's L3 requests and misses can be checked against it.
+/// the number of loads, so cpu-counters' L3 requests and misses can be checked against it.
 fn chaseFor(io: std.Io, bytes: usize) !void {
     const gpa = std.heap.smp_allocator;
     const lines = bytes / 64;

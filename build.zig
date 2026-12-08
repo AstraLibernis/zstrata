@@ -72,10 +72,10 @@ pub fn build(b: *std.Build) void {
     to_bin.addCopyFileToSource(dll.getEmittedPdb(), "fitlib/bin/fit.pdb");
     b.step("fitlib", "Build fit.dll into fitlib/bin (for Go, Rust, C, any language)").dependOn(&to_bin.step);
 
-    // ---- pmc: the CPU's own counters for any command (Windows: wpr.exe; elevated, hypervisor
-    // off). Build it ReleaseSafe: `zig build pmc -Doptimize=ReleaseSafe`.
-    module(b, "pmc", "CPU counters for any command, per function and line, with a history", b.createModule(.{
-        .root_source_file = b.path("modules/pmc/main.zig"),
+    // ---- cpu-counters (formerly pmc): the CPU's own counters for any command (Windows:
+    // wpr.exe; elevated, hypervisor off). Build it ReleaseSafe: `zig build cpu-counters -Doptimize=ReleaseSafe`.
+    module(b, "cpu-counters", "CPU counters for any command, per function and line, with a history", b.createModule(.{
+        .root_source_file = b.path("modules/cpu-counters/main.zig"),
         .target = target,
         .optimize = optimize,
     }), test_step);

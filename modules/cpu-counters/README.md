@@ -1,11 +1,14 @@
-# pmc: measure a program directly with the CPU's own counters
+# cpu-counters: measure a program directly with the CPU's own counters
+
+Formerly `pmc` (for *performance monitoring counters*, the counting registers built into the
+CPU).
 
 A measuring instrument, not part of any program: point it at a command and it reports what
 the CPU did while running it, in total and per function, and keeps a history of every run.
 
-    zig build pmc -Doptimize=ReleaseSafe          (zig-out/bin/zstrata-pmc.exe)
-    pmc [-o trace.etl] [-n top] [--label text] [--lbr] [--no-history] [--addr2line go|"cmd {exe}"] -- program args...
-    pmc history [filter] [-n N]
+    zig build cpu-counters -Doptimize=ReleaseSafe     (zig-out/bin/zstrata-cpu-counters.exe)
+    zstrata-cpu-counters [-o trace.etl] [-n top] [--label text] [--lbr] [--no-history] [--addr2line go|"cmd {exe}"] -- program args...
+    zstrata-cpu-counters history [filter] [-n N]
 
 Run it from an elevated shell with the hypervisor off (memory integrity/VBS blocks the counters).
 It records with Windows' own `wpr.exe` (no install), runs the program, then reads the trace.
@@ -32,17 +35,17 @@ from the PDB, innermost inlined function first. Traces grow about 10x (70 MB for
 Each branch record weighs 1, shared among its blocks by their cycles (raw cycle sums
 over-count code with few branches: memset showed 10% instead of 0.6%). Only the cycles counter
 is sampled in this mode. A "by line" table sums the blocks per source line. Go binaries carry
-no line info pmc can read: use Go's own `pprof -lines` for Go lines.
+no line info cpu-counters can read: use Go's own `pprof -lines` for Go lines.
 
-**History:** every run appends one JSON line to `%LOCALAPPDATA%/zstrata/pmc-history.jsonl` (`PMC_HISTORY`
+**History:** every run appends one JSON line to `%LOCALAPPDATA%/zstrata/cpu-counters-history.jsonl` (`CPU_COUNTERS_HISTORY`
 overrides): time, `--label`, command, which build (exe size + mtime), working directory, every
 counter above, the top 3 functions, the top 5 hot blocks with `--lbr`, and the CPU.
-`pmc history` lists the last runs and, per program and label, Gcycles first -> best -> latest;
+`history` lists the last runs and, per program and label, Gcycles first -> best -> latest;
 runs where over 20% of the machine's cycles were someone else's are marked `!`.
 
 ## Calibration (etiquette studies/measurement.md 2a; known loads: `zstrata-calib`)
 
-| load | expected | pmc |
+| load | expected | cpu-counters |
 |---|---|---|
 | spin1: 3 s busy on one core | ~4.2 GHz max boost | 12.56 G cycles, **4.19 GHz**; reference cycles tick at exactly the 2.42 GHz base |
 | l3: chase 3 MiB | L3 hit ~100% | **99.8%**; L3 requests 1.55x the loads (adjacent-line prefetch) |

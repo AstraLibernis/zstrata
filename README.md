@@ -11,7 +11,7 @@ numbers are trusted.
 
 **Branches:** `windows` (this one) holds the modules that run on Windows; `linux` holds the
 Linux side. A module that runs on both is kept the same on both branches; one that only runs
-on one OS (pmc, run, fitlib) lives only on that OS's branch.
+on one OS (cpu-counters, run, fitlib) lives only on that OS's branch.
 
 ## Modules
 
@@ -20,7 +20,7 @@ on one OS (pmc, run, fitlib) lives only on that OS's branch.
 | **map** | `zig build map` | `zstrata-map` | the CPU and memory layers: clock, vector width, threads, cache and RAM latency/bandwidth, branches, hand-off costs; the machine survey; the disturbance check | Zig |
 | **gpu** | `cd gpu && zig build` | `zstrata-gpu` | the GPU's layers, the CPU-GPU link, the same tasks on CPU and GPU. Its own build package: the only module that needs Vulkan and the shader compiler | Zig + GLSL |
 | **fit** | `zig build fit` | `zstrata-fit` | where each cache really ends (0.7 s check, saved per machine) and how to partition a data structure to fit | Zig |
-| **pmc** | `zig build pmc -Doptimize=ReleaseSafe` | `zstrata-pmc` | the CPU's performance monitoring counters for any command: cycles, IPC, cache misses, branch misses, per function and per line, with a history (needs an elevated shell, hypervisor off) | Zig |
+| **cpu-counters** | `zig build cpu-counters -Doptimize=ReleaseSafe` | `zstrata-cpu-counters` | the CPU's own counters (performance monitoring counters) for any command: cycles, IPC, cache misses, branch misses, per function and per line, with a history (needs an elevated shell, hypervisor off) | Zig |
 | **run** | `zig build run` | `zstrata-run` | a whole process tree in a Windows job object: wall and CPU time, memory, I/O, page faults, a 100 ms timeline of cores, clock, memory, GPU (needs dotnet) | C# |
 | **calib** | `zig build calib` | `zstrata-calib` | known loads (busy threads, a 1 GiB hold, L3 and RAM chases) that each instrument must read correctly | Zig |
 | **fitlib** | `zig build fitlib` | `fitlib/bin/fit.dll` | fit for every other language (C ABI, `fitlib/fit.h`): a byproduct of the etiquette experiments | Zig |
@@ -33,7 +33,7 @@ zig build map -Doptimize=ReleaseFast && zig-out/bin/zstrata-map cpu > docs/data/
 zig-out/bin/zstrata-map cpu --only alu,chase     # some probes (no check)
 zig-out/bin/zstrata-map survey                   # what the machine and CPU report
 zig-out/bin/zstrata-fit 8750000 20 random 8      # where 8.75 M x 20 B, touched at random, lands
-zig-out/bin/zstrata-pmc --label try1 -- prog.exe args    # counters for one run (elevated)
+zig-out/bin/zstrata-cpu-counters --label try1 -- prog.exe args   # counters for one run (elevated)
 zig-out/bin/zstrata-run out.txt . prog.exe args          # process tree: time, memory, cores
 cd gpu && zig build -Doptimize=ReleaseFast && zig-out/bin/zstrata-gpu all > ../docs/data/gpu.csv
 ```
@@ -172,13 +172,13 @@ The measuring programs are GPL-3.0-or-later (`COPYING`). The library files `src/
 files the Vulkan layer imports (`src/cpu/host.zig`, `src/report.zig`) are LGPL-3.0-or-later
 (`COPYING.LESSER`), so other libraries can build on them; each file's header says which
 applies. Of the modules moved in from the etiquette lab, fit and fitlib (linked into other
-programs) are LGPL-3.0-or-later; pmc, calib and run are GPL-3.0-or-later.
+programs) are LGPL-3.0-or-later; cpu-counters, calib and run are GPL-3.0-or-later.
 
 ## Versions
 
 - **0.3.0** (2026-12-08, branch `windows`): a measurement suite of modules. The GPU parts are
   their own build package (`gpu/`); the CPU map is `zstrata-map`; fit, fit.dll (`fitlib/`),
-  pmc, calib and run (jobrun) moved in from the etiquette lab, each re-checked against its
+  pmc (renamed cpu-counters), calib and run (jobrun) moved in from the etiquette lab, each re-checked against its
   calibration after the move.
 - **0.2.0** (2026-11-25): `report.progress` defaults to off in any test build; the Vulkan
   loader's notes are dropped unless `gpu.show_loader_notes` is set; the missing-validation-layer

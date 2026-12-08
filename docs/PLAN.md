@@ -238,7 +238,7 @@ the same on both. Tools may be in any language (C, C# where they reach the OS be
       core. Checked: device survey identical, 35/35 tests on the real GPU.
 - [x] fit (`zstrata-fit`) and `fitlib/` (fit.dll in its own folder, a byproduct of the
       etiquette experiments). Checked: plans and DLL answers identical to the old copies.
-- [x] pmc (`zstrata-pmc`, history in %LOCALAPPDATA%/zstrata) and calib (`zstrata-calib`).
+- [x] cpu-counters (`zstrata-cpu-counters`, formerly pmc; history in %LOCALAPPDATA%/zstrata) and calib (`zstrata-calib`).
       Checked against the recorded calibration: 4.19 GHz spin, L3 hit 99.9%, 1.03 GB hold.
 - [x] run (`zstrata-run`, jobrun, C#, `dotnet publish`). Checked: 1.00 / 7.79 cores, 3830 MHz,
       1028 MB and 263,551 faults for the 1 GiB hold.
