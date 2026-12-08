@@ -94,8 +94,8 @@ details summary { cursor: pointer; color: var(--text-secondary); font-size: 13px
 
 <div class="kpis">
   <div class="kpi"><div class="l">Runs checked by the referee</div><div class="v">70 / 70</div><div class="d">correct answers in every H19 run</div></div>
-  <div class="kpi"><div class="l">Hypotheses tested</div><div class="v">19 of 23</div><div class="d">9 supported · 6 refuted · 3 mixed · 1 closed</div></div>
-  <div class="kpi"><div class="l">Still open</div><div class="v">4</div><div class="d">H20–H23</div></div>
+  <div class="kpi"><div class="l">Hypotheses tested</div><div class="v">20 of 23</div><div class="d">9 supported · 7 refuted · 3 mixed · 1 closed</div></div>
+  <div class="kpi"><div class="l">Still open</div><div class="v">3</div><div class="d">H20, H21, H23</div></div>
   <div class="kpi"><div class="l">Faults found and fixed</div><div class="v">8</div><div class="d">R1–R8; R8 found today</div></div>
 </div>
 
@@ -180,7 +180,8 @@ details summary { cursor: pointer; color: var(--text-secondary); font-size: 13px
     <li><b>A latency reading near a cache edge measures one random page placement.</b> Take the median of several buffers, as fit and map now do (H2, H11, H13).</li>
     <li><b>Use runtimer's <code>mhz_busy_avg</code></b> for the clock a job ran at, not <code>mhz_avg</code> (H15).</li>
     <li><b>Nothing heavy beside a measurement</b>, our own builds included (H3, H4), and <b>idle time between heavy programs</b> (H23).</li>
-    <li><b>Next:</b> curve features collapse on long runs with many phases: DuckDB's 6.4 s reads as one flat (H22, fix proposed). The L3 edge stays soft (H20), and the clock slides during RAM-bound work (H21, needs a settings change).</li>
+    <li><b>Fixed:</b> long runs with many phases no longer read as one flat; DuckDB's 6.4 s now reads as 12 levels with its five longest one-core gaps (H22).</li>
+    <li><b>Next:</b> the L3 edge stays soft (H20), and the clock slides during RAM-bound work (H21, needs a settings change).</li>
   </ul>
 </section>
 </main>
@@ -378,7 +379,7 @@ function niceStep(max) { const r = max / 6; const p = Math.pow(10, Math.floor(Ma
     ["H19", "Both instruments find the same phases on a real program", "MIXED"],
     ["H20", "map's and fit's timers differ 2-10% (median vs fastest)", "OPEN"],
     ["H21", "The clock slides down during RAM-bound work", "OPEN"],
-    ["H22", "Curve features collapse on long runs with many phases", "OPEN"],
+    ["H22", "Long runs read as one flat; fixed: now read as 12 levels", "REFUTED"],
     ["H23", "A minute of full load lowers the clock for what runs next", "OPEN"],
   ];
   const icon = { SUPPORTED: "✓", MIXED: "◐", REFUTED: "✕", OPEN: "○", CLOSED: "○" };
