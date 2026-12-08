@@ -24,6 +24,7 @@ It records with Windows' own `wpr.exe` (no install), runs the program, then read
 | L3 hit rate | 1 - misses / requests | shown from 200 samples up |
 | branch miss | mispredicts retired | per 1000 instructions |
 | kernel share, others | | OS work for the program; the machine's cycles that were someone else's (high = disturbed run) |
+| conditions, WARNING | `zstrata-map`'s settings (core `sysinfo`), read before recording | power line, power mode, processor limits, boost, hypervisor...; a WARNING line for each condition known to skew numbers (battery, Balanced mode, a capped processor, a hypervisor). Stored with the run; `history` marks `~` where they changed since the program's previous run |
 
 Per function: the same columns. Sampled: totals are good to ~1%; a function with 100 samples
 to ~10%; a sample can land a few instructions off (fine for functions, not for lines).

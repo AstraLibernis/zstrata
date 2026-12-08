@@ -179,7 +179,8 @@ programs) are LGPL-3.0-or-later; cpu-counters, calib and runtimer are GPL-3.0-or
 - **0.3.0** (2026-12-08, branch `windows`): a measurement suite of modules. The GPU parts are
   their own build package (`gpu/`); the CPU map is `zstrata-map`; fit, fit.dll (`fitlib/`),
   pmc (renamed cpu-counters), calib and runtimer (jobrun) moved in from the etiquette lab, each re-checked against its
-  calibration after the move.
+  calibration after the move. cpu-counters and runtimer record the machine's conditions with
+  every run (`zstrata-map settings`) and warn about known skews.
 - **0.2.0** (2026-11-25): `report.progress` defaults to off in any test build; the Vulkan
   loader's notes are dropped unless `gpu.show_loader_notes` is set; the missing-validation-layer
   warning names `VK_ADD_LAYER_PATH` on Windows and `tools/env.sh` elsewhere.

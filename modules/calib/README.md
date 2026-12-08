@@ -1,0 +1,17 @@
+# calib: known loads for checking the instruments
+
+An instrument's numbers are trusted only after it has read a load whose answer is known.
+`zstrata-calib <mode>` produces those loads; each instrument's README holds its table.
+
+    zig build calib -Doptimize=ReleaseFast
+
+| mode | the load | what an instrument should read |
+|---|---|---|
+| `spin1` | one thread busy for 3 s | runtimer ~1 core, ~3 s CPU; cpu-counters the 1-core boost clock (4.19 GHz here) |
+| `spin8` | 8 threads busy for 3 s | runtimer ~8 cores, ~24 s CPU, the all-core clock (3.83 GHz here) |
+| `hold1g` | touch 1 GiB, hold 3 s | runtimer ~1,024 MB and ~262,144 page faults; cpu-counters ~1 GB from RAM |
+| `l3` | dependent-load chase over 3 MiB (inside L3) | cpu-counters L3 hit rate ~100% |
+| `ram` | chase over 256 MiB | cpu-counters: most requests miss L3 |
+| `gpu.html` | a heavy WebGL shader (open in headless Edge under runtimer) | runtimer: GPU busy, attributed to the job |
+
+Build calib ReleaseFast: the chase loops' timings in the cpu-counters `--lbr` check assume it.

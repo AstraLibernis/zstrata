@@ -242,9 +242,11 @@ the same on both. Tools may be in any language (C, C# where they reach the OS be
       Checked against the recorded calibration: 4.19 GHz spin, L3 hit 99.9%, 1.03 GB hold.
 - [x] runtimer (`zstrata-runtimer`, formerly jobrun, C#, `dotnet publish`). Checked: 1.00 / 7.79 cores, 3830 MHz,
       1028 MB and 263,551 faults for the 1 GiB hold.
-- [ ] `linux` branch: the same split without the Windows-only modules; cross-compiles here,
-      to be run and checked on the Linux machine.
-- [ ] fit's quick check to use the map's chase probe (one method for cache edges).
+- [ ] `linux` branch: for now it is linux-parity as it was (its own survey, findings folder and CI
+      work), left as is until it is worked on in Linux; the module split happens there.
+- [ ] fit's quick check to use the map's chase probe (one method for cache edges). Licence catch:
+      fit and fit.dll are LGPL, the chase probe (src/cpu/probes.zig) GPL; move the probe routine
+      into the LGPL layer first, then re-prove fit against its calibration.
 - [x] cpu-counters and runtimer record the machine's conditions with every run and warn about known
       skews (battery, power mode, hypervisor); `zstrata-map settings` serves them as JSON to
       non-Zig modules; history marks `~` when conditions changed. (Check markers: not per run,
