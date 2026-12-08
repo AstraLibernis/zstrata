@@ -19,7 +19,7 @@ on one OS (cpu-counters, runtimer, fitlib) lives only on that OS's branch.
 |---|---|---|---|---|
 | **map** | `zig build map` | `zstrata-map` | the CPU and memory layers: clock, vector width, threads, cache and RAM latency/bandwidth, branches, hand-off costs; the machine survey; the disturbance check; `settings` (the machine's conditions as JSON, used by other modules) | Zig |
 | **gpu** | `cd gpu && zig build` | `zstrata-gpu` | the GPU's layers, the CPU-GPU link, the same tasks on CPU and GPU. Its own build package: the only module that needs Vulkan and the shader compiler | Zig + GLSL |
-| **fit** | `zig build fit` | `zstrata-fit` | where each cache really ends (0.7 s check, saved per machine) and how to partition a data structure to fit | Zig |
+| **fit** | `zig build fit` | `zstrata-fit` | where each cache really ends (2 s check, saved per machine) and how to partition a data structure to fit | Zig |
 | **cpu-counters** | `zig build cpu-counters -Doptimize=ReleaseSafe` | `zstrata-cpu-counters` | the CPU's own counters (performance monitoring counters) for any command: cycles, IPC, cache misses, branch misses, per function and per line, with a history (needs an elevated shell, hypervisor off) | Zig |
 | **runtimer** | `zig build runtimer` | `zstrata-runtimer` | a whole process tree in a Windows job object: wall and CPU time, memory, I/O, page faults, a 100 ms timeline of cores, clock, memory, GPU (needs dotnet) | C# |
 | **calib** | `zig build calib` | `zstrata-calib` | known loads (busy threads, a 1 GiB hold, L3 and RAM chases) that each instrument must read correctly | Zig |
@@ -80,6 +80,7 @@ the thread pool and the vector helpers.
 
 
 - Plan and progress: [`docs/PLAN.md`](docs/PLAN.md)
+- The suite measuring itself (run-down, faults found, hypotheses and verdicts): [`docs/HYPOTHESES.md`](docs/HYPOTHESES.md)
 - Numbers and what they mean: [`docs/measurements.md`](docs/measurements.md)
 - What to do in other projects to stay fast (measured, both OSes):
   [`docs/speed-playbook.md`](docs/speed-playbook.md)

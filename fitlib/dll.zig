@@ -6,7 +6,7 @@
 //!
 //! The first call works out the machine (fit.machine): a zstrata CSV if FIT_STRATA names one,
 //! else the quick check saved at FIT_CACHE (default %LOCALAPPDATA%/fit/caches.txt), else a new
-//! quick check (~0.7 s, then saved), else the OS sizes. FIT_REPROBE=1 forces a new check.
+//! quick check (~2 s, then saved), else the OS sizes. FIT_REPROBE=1 forces a new check.
 //! Later calls reuse that answer. Safe to call from several threads.
 const std = @import("std");
 const fit = @import("fit");

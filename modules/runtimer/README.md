@@ -31,3 +31,10 @@ default 100). The JSON fields are listed at the top of `runtimer.cs`; `condition
 
 Own cost: the 100 ms sampler costs ~2% on a job using all 8 threads (measured on vs off).
 Cannot see: inside the program (use cpu-counters), anything outside the job.
+
+**Kernel time is unreliable for short-lived threads (2026-12-08, docs/HYPOTHESES.md H7-H9).**
+Windows books roughly the first 15.6 ms of every new thread as kernel time. A load of 3 s pure
+arithmetic on a new thread every 25 ms read 1.1-1.2 s "kernel" here; cpu-counters, on the same
+run, saw 5%. zstrata-map's alu probe read 42% kernel against a real 2-3%. `user_ms + kernel_ms`
+stays right; for the split use cpu-counters' kernel share. Since 2026-12-08 a relative program
+path works and a program that cannot start gives the reason (exit 2).

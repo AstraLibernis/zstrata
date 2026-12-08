@@ -4,10 +4,18 @@ One fitter for every language (etiquette: studies/cache-fitting.md C6/C6b). Give
 random or in-order access, threads); it says which layer that lands in and, if random access
 lands in RAM, how many partitions bring each piece into L2.
 
-**How it knows the machine:** the OS reports cache sizes; a quick check (about 0.7 s, once per
+**How it knows the machine:** the OS reports cache sizes; a quick check (about 2 s, once per
 machine) times dependent loads around those sizes and keeps where each layer really stays fast.
 The result is saved to `%LOCALAPPDATA%/fit/caches.txt` and reused (0 ms) until the OS reports
 different sizes. A zstrata CSV can stand in (`--strata` / `FIT_STRATA`).
+
+**Why each point past L1 is timed on 3 buffers (2026-12-08, docs/HYPOTHESES.md H1, H2, H11):**
+L2 and L3 are indexed by physical address, so the random physical pages a buffer gets decide
+how its lines collide, and near a cache's edge that sets its latency (37% apart between
+buffers at 6 MiB here). Timed on one buffer, 12 checks put L3 at 4870, 5792 or 6888 KiB and L2
+at 1023-1280 KiB. With the median of 3 buffers: L2 1280 KiB and L3 5792 KiB in 12 of 12, in
+1.9 s instead of 0.7 s. The edge is the last measured size still fast, never a size between
+two measured ones (interpolating put L1 at 52 KiB, past the hardware's 48: H12).
 
 | file | what |
 |---|---|

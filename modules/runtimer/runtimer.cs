@@ -13,8 +13,13 @@
 // Before the run it asks `zstrata-map settings` (next to this exe) for the machine's conditions and
 // records them; warnings (battery, power mode, hypervisor...) go to stderr.
 // Prints one JSON line to stdout. Fields:
-//   wall_ms, user_ms, kernel_ms     exact, from the job's accounting
+//   wall_ms, user_ms, kernel_ms     from the job's accounting (wall exact; user/kernel split: see CAUTION)
 //   peak_job_mb                     peak committed memory of all processes at once (private bytes)
+//                                   CAUTION (docs/HYPOTHESES.md H7-H9): Windows books roughly the first
+//                                   15.6 ms of every new thread as kernel time, so for a program whose
+//                                   threads live under ~100 ms the user/kernel SPLIT is wrong (map's alu
+//                                   probe: 42% "kernel", 2-3% really); user + kernel together is right.
+//                                   For the real split use zstrata-cpu-counters (kernel share).
 //   peak_proc_mb                    largest peak commit of any single process
 //   page_faults, read_mb, write_mb  totals for the whole tree
 //   samples                         timeline samples taken
@@ -32,8 +37,12 @@ using System.Text;
 
 if (args.Length < 3) { Console.Error.WriteLine("usage: zstrata-runtimer <stdout-file> <workdir> <exe> [args...]"); return 2; }
 string outFile = args[0], workDir = args[1];
-var cmd = new StringBuilder();
-for (int i = 2; i < args.Length; i++) { if (i > 2) cmd.Append(' '); cmd.Append(Native.Quote(args[i])); }
+// A relative program path (zig-out/bin/x.exe) means relative to where the user typed it.
+// CreateProcess does not resolve one with forward slashes, so make it absolute here.
+string exe = args[2];
+if (!Path.IsPathRooted(exe) && (exe.Contains('/') || exe.Contains('\\'))) exe = Path.GetFullPath(exe);
+var cmd = new StringBuilder(Native.Quote(exe));
+for (int i = 3; i < args.Length; i++) { cmd.Append(' '); cmd.Append(Native.Quote(args[i])); }
 long timeoutMs = long.TryParse(Environment.GetEnvironmentVariable("JOBRUN_TIMEOUT_MS"), out var tms) ? tms : 0;
 int sampleMs = int.TryParse(Environment.GetEnvironmentVariable("JOBRUN_SAMPLE_MS"), out var sms) && sms > 0 ? sms : 100;
 string? timelinePath = Environment.GetEnvironmentVariable("JOBRUN_TIMELINE");
@@ -56,7 +65,13 @@ var si = new Native.STARTUPINFO { cb = Marshal.SizeOf<Native.STARTUPINFO>(), dwF
     hStdInput = Native.GetStdHandle(-10), hStdOutput = hOut, hStdError = Native.GetStdHandle(-12) };
 var sw = Stopwatch.StartNew();
 if (!Native.CreateProcess(null, cmd, IntPtr.Zero, IntPtr.Zero, true, 0x4 /*CREATE_SUSPENDED*/, IntPtr.Zero, workDir, ref si, out var pi))
-    throw new Win32Exception();
+{
+    // Read the error before anything else: the first use of Console.Error makes Windows calls
+    // of its own and overwrites it ("The operation completed successfully").
+    var startError = new Win32Exception();
+    Console.Error.WriteLine($"zstrata-runtimer: could not start {exe}: {startError.Message}");
+    return 2;
+}
 if (!Native.AssignProcessToJobObject(job, pi.hProcess)) throw new Win32Exception();
 Native.ResumeThread(pi.hThread);
 Native.CloseHandle(hOut);

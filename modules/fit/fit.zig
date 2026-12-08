@@ -94,6 +94,9 @@ pub fn edges(pts: []const Pt, os: Caches) Caches {
     for (0..3) |k| {
         const b = at(pts, inside[k]) orelse return os;
         base[k] = pts[b].ns;
+        // The last measured size still under the limit: never a size in between. Interpolating
+        // the crossing was tried (HYPOTHESES.md H12) and put L1's hard 48 KiB edge at 52 KiB,
+        // past the hardware; a plan must not count on room that is not there.
         var e: ?u64 = null;
         for (pts[b..]) |p| {
             if (p.x > labels[k] * 2 or p.ns > base[k] * 1.5) break;
@@ -160,8 +163,32 @@ fn chase(ring: []u32, perm: []u32, lines: usize, rng: std.Random, tick_ns: f64) 
     return best;
 }
 
-/// The quick check: dependent-load latency from L1 to RAM in quarter-octave steps (about 0.5 s),
-/// on one pinned core after a 50 ms spin to bring the clock up; then `edges`.
+/// Separate buffers each point past L1 is timed on (median taken). L2 and L3 are indexed by
+/// physical address, so how a buffer's random physical pages collide in them sets its
+/// latency near a cache's edge: at 6 MiB on an 8 MiB L3, buffers differed by 37% while each
+/// buffer repeated within a few % (zstrata docs/HYPOTHESES.md H2).
+pub const placements = 3;
+
+/// One point of the sweep: inside L1 one buffer (L1 is indexed by virtual address, placement
+/// cannot matter), past it the median over every placement.
+fn point(ring: []u32, extra: []const []u32, perm: []u32, lines: usize, l1d: u64, rng: std.Random, tick_ns: f64) f64 {
+    const first = chase(ring, perm, lines, rng, tick_ns);
+    if (lines * 64 <= l1d) return first;
+    var ns: [placements]f64 = undefined;
+    ns[0] = first;
+    for (extra, 1..) |r, k| ns[k] = chase(r, perm, lines, rng, tick_ns);
+    return median(ns[0 .. extra.len + 1]);
+}
+
+/// Median of a few values (sorts them).
+fn median(xs: []f64) f64 {
+    std.mem.sortUnstable(f64, xs, {}, std.sort.asc(f64));
+    return xs[xs.len / 2];
+}
+
+/// The quick check: dependent-load latency from L1 to RAM in quarter-octave steps, on one
+/// pinned core after a 50 ms spin to bring the clock up; past L1 each point is the median over
+/// `placements` buffers; then `edges`.
 pub fn probe(gpa: std.mem.Allocator, os: Caches) !Caches {
     if (builtin.os.tag != .windows) return os;
     var freq: i64 = 0;
@@ -173,6 +200,16 @@ pub fn probe(gpa: std.mem.Allocator, os: Caches) !Caches {
     const perm = try gpa.alloc(u32, top / 64);
     defer gpa.free(perm);
     @memset(ring, 0); // touch every page now, not inside a timing
+    // The other placements: buffers as large as the sweep goes (2x L3), all alive at once so
+    // each holds its own physical pages.
+    const sweep_top: u64 = os.l3 * 2;
+    var extra: [placements - 1][]u32 = undefined;
+    var made: usize = 0;
+    defer for (extra[0..made]) |r| gpa.free(r);
+    while (made < extra.len) : (made += 1) {
+        extra[made] = try gpa.alloc(u32, sweep_top / 4);
+        @memset(extra[made], 0);
+    }
     const thread = GetCurrentThread();
     const old = SetThreadAffinityMask(thread, 1 << 2); // one core (not core 0: interrupts)
     defer if (old != 0) {
@@ -187,13 +224,13 @@ pub fn probe(gpa: std.mem.Allocator, os: Caches) !Caches {
     var n: usize = 0;
     var x: f64 = 16 << 10;
     while (n < pts.len - 1 and x <= @as(f64, @floatFromInt(os.l3 * 2))) : (x *= 1.189207115) { // 2^(1/4)
-        const lines: usize = @intFromFloat(x / 64); // zsnag:ok x bounded by l3 * 2
-        pts[n] = .{ .x = lines * 64, .ns = chase(ring, perm, lines, prng.random(), tick_ns) };
+        const lines: usize = @trunc(x / 64); // x bounded by l3 * 2
+        pts[n] = .{ .x = lines * 64, .ns = point(ring, &extra, perm, lines, os.l1d, prng.random(), tick_ns) };
         n += 1;
     }
     for ([_]u64{ os.l1d, os.l2, os.l3 }) |label| { // the labels themselves: the grid steps over them
-        if (n == pts.len - 1 or label < 64 or label > top) continue;
-        pts[n] = .{ .x = label, .ns = chase(ring, perm, label / 64, prng.random(), tick_ns) };
+        if (n == pts.len - 1 or label < 64 or label > sweep_top) continue;
+        pts[n] = .{ .x = label, .ns = point(ring, &extra, perm, label / 64, os.l1d, prng.random(), tick_ns) };
         n += 1;
     }
     pts[n] = .{ .x = top, .ns = chase(ring, perm, top / 64, prng.random(), tick_ns) };
@@ -217,7 +254,7 @@ pub fn machine(io: std.Io, gpa: std.mem.Allocator, strata: ?[]const u8, cache_pa
         } else |_| {}
     };
     const c = probe(gpa, os) catch return os;
-    if (cache_path) |path| if (c.measured) save(io, path, c, os) catch {}; // zsnag:ok an unwritable cache only costs the next run 0.5 s
+    if (cache_path) |path| if (c.measured) save(io, path, c, os) catch {}; // zsnag:ok an unwritable cache only costs the next run 2 s
     return c;
 }
 

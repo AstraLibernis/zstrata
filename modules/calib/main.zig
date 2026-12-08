@@ -7,13 +7,20 @@
 //!   hold1g  touch 1 GiB, hold it 3 s, idle   -> ~1024 MB private + working set, ~0 cores busy
 //!   l3      chase 3 MiB for 3 s (inside L3)   -> cpu-counters: L3 requests ~ loads, L3 hit rate ~100%
 //!   ram     chase 256 MiB for 3 s             -> cpu-counters: L3 requests ~ LLC misses ~ loads, hit ~0%
+//!   churn   3 s busy on one core, a new thread every 25 ms (120 threads)
+//!                                            -> ~1 core, ~3 s CPU, all of it user. runtimer books
+//!                                               ~1.1 s of it as kernel (docs/HYPOTHESES.md H9);
+//!                                               cpu-counters' kernel share stays ~0
 //! gpu.html (open in headless Edge under zstrata-runtimer): a WebGL shader load -> GPU busy, in the job
 const std = @import("std");
 
 const secs = 3;
 
 fn spin(io: std.Io) void {
-    const end = std.Io.Clock.awake.now(io).nanoseconds + secs * std.time.ns_per_s;
+    spinUntil(io, std.Io.Clock.awake.now(io).nanoseconds + secs * std.time.ns_per_s);
+}
+
+fn spinUntil(io: std.Io, end: i96) void {
     var x: u64 = 0;
     while (std.Io.Clock.awake.now(io).nanoseconds < end) {
         for (0..10_000) |i| x +%= i *% 2654435761;
@@ -31,6 +38,16 @@ pub fn main(init: std.process.Init) !void {
         var t: [8]std.Thread = undefined;
         for (&t) |*th| th.* = try std.Thread.spawn(.{ .stack_size = 1 << 20 }, spin, .{io});
         for (t) |th| th.join();
+    } else if (std.mem.eql(u8, mode, "churn")) {
+        // The way zstrata-map's team() runs its timings: short-lived threads, one at a time.
+        const end = std.Io.Clock.awake.now(io).nanoseconds + secs * std.time.ns_per_s;
+        const slice = 25 * std.time.ns_per_ms;
+        while (true) {
+            const now = std.Io.Clock.awake.now(io).nanoseconds;
+            if (now >= end) break;
+            const th = try std.Thread.spawn(.{ .stack_size = 1 << 20 }, spinUntil, .{ io, @min(end, now + slice) });
+            th.join();
+        }
     } else if (std.mem.eql(u8, mode, "hold1g")) {
         const gpa = std.heap.smp_allocator;
         const buf = try gpa.alloc(u8, 1 << 30);

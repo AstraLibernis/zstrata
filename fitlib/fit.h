@@ -2,7 +2,7 @@
 /* Copyright (C) 2026 AstraLibernis */
 /* fit.dll: place a data structure in the right memory layer (etiquette studies/cache-fitting.md C6).
  * The first call works out the machine (zstrata CSV via FIT_STRATA, else the saved quick
- * check, else a new ~0.7 s quick check, else the OS sizes); later calls reuse it. */
+ * check, else a new ~2 s quick check, else the OS sizes); later calls reuse it. */
 #ifndef FIT_H
 #define FIT_H
 #include <stdint.h>
