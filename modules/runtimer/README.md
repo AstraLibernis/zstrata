@@ -29,6 +29,16 @@ within one 100 ms sample. `mhz_busy_avg` is the clock the job actually ran at; `
 counts idle samples (H15). The sampler runs above normal priority so it keeps its 100 ms pace
 when the job uses every core (H17).
 
+**Cores from CPU cycles (H24).** Windows books a job's CPU time in 15.6 ms ticks, so `cores`
+jumps by whole ticks once samples are shorter than ~100 ms (at 25 ms, one busy thread reads 0.5,
+1.5, 1.0; eight can read 8.33). runtimer also reads each process's cycle count
+(`QueryProcessCycleTime`, counted at the TSC rate, no admin) and reports it as `job_cores_cyc`
+(timeline column), `job_cores_cyc_avg` / `_max`, curve `cores_cycles`, and the rate as `tsc_mhz`.
+At 25 ms on calib `stairs` it reads 1.00 / 2.00 / 4.00 cores to +-0.02 per sample, never above
+8; run totals agree with user + kernel within 2%; on the Level 4 programs it is 6-36% closer
+to cpu-counters' 10 ms bins than `cores`. **Read `cores_cycles`;** `cores` stays as the
+accounting view.
+
 ## Calibration (known loads: `zstrata-calib`; etiquette studies/measurement.md 1c)
 
 | load | expected | recorded (2026-12-08) | after the move into zstrata |

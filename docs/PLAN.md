@@ -340,6 +340,18 @@ sources, and their disagreement is what found H9); the GPU's chase measures othe
 - [x] Write what the phases say about each program into etiquette (notebook entry; FINDINGS
       only if repeatable), and the instruments' behaviour into this register.
 
+**Follow-ups from step 3 -- done 2026-12-08**
+- [x] H22 fixed: a run with more than 12 phases reads as 12 levels (least-squares over the
+      breakpoints), not one flat.
+- [x] H24 CONFIRMED: runtimer's cores from CPU cycles (`cores_cycles`) are exact per sample
+      with no admin; R9 and R10 fixed on the way. Script `lab/weather/exp/h24.ps1`, 21 runs.
+- [x] `docs/standing.html`: the one-page status ("where we stand"), with H24 as the proof of
+      concept.
+
+**S14 closed 2026-12-08; focus shifts after this point.** Left OPEN for later: H20 (map vs fit
+timers), H21 (clock slide in RAM-bound work, needs a settings change), H23 (clock after a
+minute of full load).
+
 **Stopping point:** after step 3's runs are recorded. If step 1 or 2 fails its prediction,
 write it up and stop there instead of carrying a broken instrument into step 3. New ideas found
 on the way go into HYPOTHESES.md as OPEN.

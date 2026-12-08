@@ -21,7 +21,7 @@ on one OS (cpu-counters, runtimer, fitlib) lives only on that OS's branch.
 | **gpu** | `cd gpu && zig build` | `zstrata-gpu` | the GPU's layers, the CPU-GPU link, the same tasks on CPU and GPU. Its own build package: the only module that needs Vulkan and the shader compiler | Zig + GLSL |
 | **fit** | `zig build fit` | `zstrata-fit` | where each cache really ends (2 s check, saved per machine) and how to partition a data structure to fit | Zig |
 | **cpu-counters** | `zig build cpu-counters -Doptimize=ReleaseSafe` | `zstrata-cpu-counters` | the CPU's own counters (performance monitoring counters) for any command: cycles, IPC, cache misses, branch misses, per function and per line, with a history (needs an elevated shell, hypervisor off) | Zig |
-| **runtimer** | `zig build runtimer` | `zstrata-runtimer` | a whole process tree in a Windows job object: wall and CPU time, memory, I/O, page faults, a 100 ms timeline of cores, clock, memory, GPU (needs dotnet) | C# |
+| **runtimer** | `zig build runtimer` | `zstrata-runtimer` | a whole process tree in a Windows job object: wall and CPU time, memory, I/O, page faults, a 100 ms timeline of cores (exact per sample from CPU cycles, H24), clock, memory, GPU (needs dotnet) | C# |
 | **calib** | `zig build calib` | `zstrata-calib` | known loads (busy threads, a 1 GiB hold, L3 and RAM chases) that each instrument must read correctly | Zig |
 | **fitlib** | `zig build fitlib` | `fitlib/bin/fit.dll` | fit for every other language (C ABI, `fitlib/fit.h`): a byproduct of the etiquette experiments | Zig |
 
@@ -198,7 +198,10 @@ performance counters.
   their own build package (`gpu/`); the CPU map is `zstrata-map`; fit, fit.dll (`fitlib/`),
   pmc (renamed cpu-counters), calib and runtimer (jobrun) moved in from the etiquette lab, each re-checked against its
   calibration after the move. cpu-counters and runtimer record the machine's conditions with
-  every run (`zstrata-map settings`) and warn about known skews.
+  every run (`zstrata-map settings`) and warn about known skews. Since then (S14): one chase
+  and one curves implementation shared by every module; cpu-counters' 10 ms timeline with
+  curves; long runs read as up to 12 levels (H22); runtimer's cores from CPU cycles, exact per
+  sample without admin (H24). Status page: `docs/standing.html`.
 - **0.2.0** (2026-11-25): `report.progress` defaults to off in any test build; the Vulkan
   loader's notes are dropped unless `gpu.show_loader_notes` is set; the missing-validation-layer
   warning names `VK_ADD_LAYER_PATH` on Windows and `tools/env.sh` elsewhere.
