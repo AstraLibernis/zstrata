@@ -88,6 +88,15 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     }), test_step);
 
+    // ---- run: a whole process tree in a Windows job object (time, CPU, memory, I/O, page
+    // faults, a 100 ms timeline of cores, clock, memory and GPU). C#, because .NET reaches the
+    // Windows performance counters (PDH) most directly; built by `dotnet publish` into one exe.
+    const publish = b.addSystemCommand(&.{ "dotnet", "publish", "-c", "Release", "--nologo", "-v", "quiet" });
+    publish.addFileArg(b.path("modules/run/jobrun.cs"));
+    const run_out = publish.addPrefixedOutputDirectoryArg("--output=", "run");
+    const install_run = b.addInstallDirectory(.{ .source_dir = run_out, .install_dir = .bin, .install_subdir = "" });
+    b.step("run", "Build zstrata-run: a process tree's time, memory, cores and clock (needs dotnet)").dependOn(&install_run.step);
+
     // ThreadSanitizer over the map's threaded tests (names start with "cpu"). Needs LLVM,
     // libc and an explicit linux-gnu target, so it only runs on a Linux host.
     const tsan_target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu });
