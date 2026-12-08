@@ -2,6 +2,8 @@
 #:property PublishAot=false
 #:property PublishSingleFile=true
 #:property SelfContained=false
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AstraLibernis
 // jobrun: run a command inside a Windows job object and report what the OS accounted for the
 // whole process tree (children and grandchildren included): wall time, CPU time, memory, I/O,
 // page faults, plus a timeline sampled every 100 ms (CPU per logical core, CPU clock, memory,

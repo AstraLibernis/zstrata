@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// Copyright (C) 2026 AstraLibernis
+
 //! fit: place a data structure in the right memory layer (studies/cache-fitting.md C5/C6).
 //!
 //! Where the caches are: the OS reports their sizes (`caches`); a quick check (`probe`, about

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AstraLibernis
+
 //! zstrata-calib: known loads for calibrating the instruments (run, pmc). Usage: zstrata-calib <mode>
 //!   spin1   one thread busy for 3 s          -> jobrun should report ~1 core busy, ~3 s CPU
 //!   spin8   8 threads busy for 3 s           -> ~8 cores busy (4 cores x 2 hyperthreads), ~24 s CPU

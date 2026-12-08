@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 AstraLibernis
+
 //! pmc: run a command and report its CPU hardware counters, in total and per function.
 //!
 //!   pmc [-o trace.etl] [-n top] -- program args...

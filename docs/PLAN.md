@@ -225,6 +225,28 @@ measuring (only the `--marks` child); CPU probes calibrate and take a median of 
 - A freshly built binary: run it once (any short part) before the measured run, for
   Defender's first scan.
 
+## S11 A measurement suite of modules (branch `windows`, 2026-12-08)
+**Owner:** the identity changes from a map of the machine to a full measurement suite: measure
+the device's base hardware, then tune code against it. Built as modules, so only the part that
+is needed is built or run. GPU tools separated; Windows and Linux on their own branches
+(`windows`, `linux`) so neither carries the other's code; a module that runs on both is kept
+the same on both. Tools may be in any language (C, C# where they reach the OS best).
+
+- [x] Root package without Vulkan: `zstrata-map` (CPU probes, system/CPU survey, check) and a
+      `core` module. Checked: same CSV rows, survey identical minus the device section.
+- [x] `gpu/` its own build package (Vulkan, shaders, gpu/link/cross, device survey) importing
+      core. Checked: device survey identical, 35/35 tests on the real GPU.
+- [x] fit (`zstrata-fit`) and `fitlib/` (fit.dll in its own folder, a byproduct of the
+      etiquette experiments). Checked: plans and DLL answers identical to the old copies.
+- [x] pmc (`zstrata-pmc`, history in %LOCALAPPDATA%/zstrata) and calib (`zstrata-calib`).
+      Checked against the recorded calibration: 4.19 GHz spin, L3 hit 99.9%, 1.03 GB hold.
+- [x] run (`zstrata-run`, jobrun, C#, `dotnet publish`). Checked: 1.00 / 7.79 cores, 3830 MHz,
+      1028 MB and 263,551 faults for the 1 GiB hold.
+- [ ] `linux` branch: the same split without the Windows-only modules; cross-compiles here,
+      to be run and checked on the Linux machine.
+- [ ] fit's quick check to use the map's chase probe (one method for cache edges).
+- [ ] Every module records the machine's settings (sysinfo) and the check markers with its runs.
+
 ## Later (not started)
 - Run the new rows on Linux (lds4, mem4, wait, batch, spawn-join-1mib, roundtrip splits have
   Windows numbers only)

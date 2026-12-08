@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+// Copyright (C) 2026 AstraLibernis
+
 //! fit.dll: the fitter for every language, through the C ABI (header: fit.h).
 //! Build: zig build fitlib -Doptimize=ReleaseFast (copies fit.dll, fit.lib, fit.pdb to fitlib/bin)
 //!
