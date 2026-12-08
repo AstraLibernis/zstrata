@@ -30,7 +30,8 @@
 //   mhz_busy_avg                    the clock weighted by the job's busy cores: the speed the job ran at
 //   ws_peak_mb                      largest sampled working set (RAM actually resident) of the tree
 //   gpu_job_max / gpu_sys_max       GPU engine use: by the job's processes / by anything (max %)
-//   curves                          the timeline as features a program can read (H16), one object per metric:
+//   curves                          the timeline as features a program can read (H16), computed by
+//                                   zstrata-curves.dll (src/lib/curves.zig; null + a WARNING if missing), per metric:
 //                                   cores, machine_cores, clock_ghz, committed_mb, resident_mb, gpu_pct,
 //                                   gpu_machine_pct. Each has unit, n, start, end, mean, p5, p50, p95,
 //                                   high {v, t_ms}, low {v, t_ms}, time_near_high (share of samples within
@@ -132,7 +133,7 @@ Console.WriteLine("{" +
     $"\"peak_job_mb\":{F(ext.PeakJobMemoryUsed / 1048576.0)},\"peak_proc_mb\":{F(ext.PeakProcessMemoryUsed / 1048576.0)}," +
     $"\"procs\":{b.TotalProcesses},\"page_faults\":{b.TotalPageFaultCount}," +
     $"\"read_mb\":{F(acct.Io.ReadTransferCount / 1048576.0)},\"write_mb\":{F(acct.Io.WriteTransferCount / 1048576.0)}," +
-    sampler.SummaryJson() + "," + Curves.Json(sampler.Samples) + ",\"conditions\":" + conditions + "}");
+    sampler.SummaryJson() + "," + CurvesDll.Json(sampler.Samples) + ",\"conditions\":" + conditions + "}");
 return 0;
 
 /// The suite's shared verdict on the machine's settings, from zstrata-map (one implementation
@@ -271,175 +272,61 @@ sealed class Sampler
 /// One timeline sample, as numbers. SysCores: the whole machine's busy share in cores (this run included).
 readonly record struct Sample(long T, double JobCores, double SysCores, double Mhz, double PrivMb, double WsMb, double GpuJob, double GpuSys);
 
-/// The timeline as features a program or a model can read, not a picture: per metric the level
-/// (start, end, mean, percentiles), the high and low points with their times, the run cut into
-/// straight phases (rise / fall / flat) and the short dips and spikes that return to the level.
-///
-/// Phases: Ramer-Douglas-Peucker on (time, value), the tolerance a share of the metric's range
-/// (5%, doubled until there are at most 12 phases) but never under the metric's own noise floor.
-/// A piece that changes by no more than the tolerance is flat (its mean and spread); otherwise a
-/// rise or fall (its two end values). Adjacent flats within the tolerance merge.
-static class Curves
+/// The curve features from zstrata-curves.dll (src/lib/curves.zig, next to this exe): the suite's
+/// one implementation, shared with cpu-counters.
+static class CurvesDll
 {
-    sealed record Metric(string Key, string Unit, Func<Sample, double> Get, double Floor, string Fmt);
+    [StructLayout(LayoutKind.Sequential)]
+    struct CMetric { public IntPtr Key, Unit; public double Floor; public uint Decimals; }
 
-    static readonly Metric[] All =
+    [DllImport("zstrata-curves", CallingConvention = CallingConvention.Cdecl)]
+    static extern long curves_json(long[] t, uint n, double[] values, CMetric[] metrics, uint m, byte[]? output, ulong cap);
+
+    static readonly (string Key, string Unit, Func<Sample, double> Get, double Floor, uint Decimals)[] All =
     {
-        new("cores", "cores", s => s.JobCores, 0.10, "0.00"),
-        new("machine_cores", "cores", s => s.SysCores, 0.10, "0.00"),
-        new("clock_ghz", "GHz", s => s.Mhz / 1000, 0.05, "0.00"),
-        new("committed_mb", "MB", s => s.PrivMb, 2, "0"),
-        new("resident_mb", "MB", s => s.WsMb, 2, "0"),
-        new("gpu_pct", "%", s => s.GpuJob, 1, "0.0"),
-        new("gpu_machine_pct", "%", s => s.GpuSys, 1, "0.0"),
+        ("cores", "cores", s => s.JobCores, 0.10, 2),
+        ("machine_cores", "cores", s => s.SysCores, 0.10, 2),
+        ("clock_ghz", "GHz", s => s.Mhz / 1000, 0.05, 2),
+        ("committed_mb", "MB", s => s.PrivMb, 2, 0),
+        ("resident_mb", "MB", s => s.WsMb, 2, 0),
+        ("gpu_pct", "%", s => s.GpuJob, 1, 1),
+        ("gpu_machine_pct", "%", s => s.GpuSys, 1, 1),
     };
 
-    const int MaxPhases = 12;
-    const long EventMs = 1000; // a dip or spike: down and back (or up and back) within this
+    static bool warned;
 
+    /// `"curves":{...}`, or `"curves":null` with a note on stderr when the DLL cannot be used.
     public static string Json(List<Sample> s)
     {
-        var sb = new StringBuilder("\"curves\":{");
-        for (int m = 0; m < All.Length; m++)
+        int n = s.Count, m = All.Length;
+        var t = new long[n];
+        var values = new double[m * n];
+        for (int i = 0; i < n; i++) t[i] = s[i].T;
+        for (int k = 0; k < m; k++) for (int i = 0; i < n; i++) values[k * n + i] = All[k].Get(s[i]);
+        var metrics = new CMetric[m];
+        try
         {
-            if (m > 0) sb.Append(',');
-            sb.Append('"').Append(All[m].Key).Append("\":");
-            Metric1(sb, s, All[m]);
+            for (int k = 0; k < m; k++)
+                metrics[k] = new CMetric { Key = Marshal.StringToHGlobalAnsi(All[k].Key), Unit = Marshal.StringToHGlobalAnsi(All[k].Unit), Floor = All[k].Floor, Decimals = All[k].Decimals };
+            long len = curves_json(t, (uint)n, values, metrics, (uint)m, null, 0);
+            if (len < 0) return Fail("zstrata-curves.dll returned an error");
+            var buf = new byte[len];
+            if (curves_json(t, (uint)n, values, metrics, (uint)m, buf, (ulong)len) != len) return Fail("zstrata-curves.dll changed its answer's length");
+            return Encoding.ASCII.GetString(buf);
         }
-        return sb.Append('}').ToString();
-    }
-
-    record Phase(string Kind, int I0, int I1, double V0, double V1, double Level, double Spread);
-
-    static void Metric1(StringBuilder sb, List<Sample> s, Metric m)
-    {
-        var inv = CultureInfo.InvariantCulture;
-        string V(double x) => x.ToString(m.Fmt, inv);
-        sb.Append("{\"unit\":\"").Append(m.Unit).Append('"');
-        if (s.Count == 0) { sb.Append(",\"n\":0}"); return; }
-        double[] v = s.Select(m.Get).ToArray();
-        long[] t = s.Select(x => x.T).ToArray();
-        int hi = 0, lo = 0;
-        for (int i = 1; i < v.Length; i++) { if (v[i] > v[hi]) hi = i; if (v[i] < v[lo]) lo = i; }
-        var sorted = v.OrderBy(x => x).ToArray();
-        double P(double q) => sorted[(int)Math.Round(q * (sorted.Length - 1))];
-        double high = v[hi], low = v[lo];
-        sb.Append($",\"n\":{v.Length},\"start\":{V(v[0])},\"end\":{V(v[^1])},\"mean\":{V(v.Average())}");
-        sb.Append($",\"p5\":{V(P(0.05))},\"p50\":{V(P(0.5))},\"p95\":{V(P(0.95))}");
-        sb.Append($",\"high\":{{\"v\":{V(high)},\"t_ms\":{t[hi]}}},\"low\":{{\"v\":{V(low)},\"t_ms\":{t[lo]}}}");
-        // share of the run spent near its high (within 10% of the range): a plateau vs a brief peak
-        double near = high - 0.1 * (high - low);
-        sb.Append($",\"time_near_high\":{(v.Count(x => x >= near) / (double)v.Length).ToString("0.00", inv)}");
-
-        var (phases, tol, sm) = Segment(v, m.Floor);
-        sb.Append($",\"tolerance\":{V(tol)},\"phases\":[");
-        for (int p = 0; p < phases.Count; p++)
+        catch (DllNotFoundException) { return Fail("zstrata-curves.dll not found next to zstrata-runtimer.exe (zig build runtimer builds both)"); }
+        catch (EntryPointNotFoundException) { return Fail("zstrata-curves.dll is too old (no curves_json)"); }
+        finally
         {
-            var ph = phases[p];
-            if (p > 0) sb.Append(',');
-            sb.Append($"{{\"k\":\"{ph.Kind}\",\"t0\":{t[ph.I0]},\"t1\":{t[ph.I1]}");
-            sb.Append(ph.Kind == "flat" ? $",\"v\":{V(ph.Level)},\"spread\":{V(ph.Spread)}}}" : $",\"v0\":{V(ph.V0)},\"v1\":{V(ph.V1)}}}");
-        }
-        sb.Append("],\"events\":[");
-        var events = new List<(long T, string Json)>();
-        // a blip: one sample off the curve by more than the tolerance and left out of the phases
-        // (for cores this is mostly Windows' 15.6 ms accounting tick: 4 threads in a 100 ms
-        // sample can read 0.4-0.6 cores off; for the GPU it can be real)
-        for (int i = 1; i + 1 < v.Length; i++)
-            if (Math.Abs(v[i] - sm[i]) > tol)
-                events.Add((t[i], $"{{\"k\":\"blip\",\"t_ms\":{t[i]},\"v\":{V(v[i])},\"depth\":{V(Math.Abs(v[i] - sm[i]))},\"dur_ms\":{t[i + 1] - t[i - 1]}}}"));
-        // fall then rise (a dip) or rise then fall (a spike), optionally with a short flat between,
-        // short overall and back to within the tolerance of where it started
-        for (int p = 0; p + 1 < phases.Count; p++)
-        {
-            int q = p + 1;
-            if (phases[q].Kind == "flat" && q + 1 < phases.Count && t[phases[q].I1] - t[phases[q].I0] <= EventMs / 2) q++;
-            var a = phases[p]; var b = phases[q];
-            bool dip = a.Kind == "fall" && b.Kind == "rise", spike = a.Kind == "rise" && b.Kind == "fall";
-            if (!(dip || spike) || t[b.I1] - t[a.I0] > EventMs || Math.Abs(b.V1 - a.V0) > tol) continue;
-            int ex = a.I0;
-            for (int i = a.I0; i <= b.I1; i++) if (dip ? sm[i] < sm[ex] : sm[i] > sm[ex]) ex = i;
-            events.Add((t[ex], $"{{\"k\":\"{(dip ? "dip" : "spike")}\",\"t_ms\":{t[ex]},\"v\":{V(sm[ex])},\"depth\":{V(Math.Abs(sm[ex] - a.V0))},\"dur_ms\":{t[b.I1] - t[a.I0]}}}"));
-            p = q - 1;
-        }
-        sb.Append(string.Join(",", events.OrderBy(e => e.T).Select(e => e.Json))).Append("]}");
-    }
-
-    /// Phases are found on a median-of-3 copy of the curve: it drops one-sample outliers (reported
-    /// as blips) but keeps a step sharp, so a lone noisy sample cannot split a flat into a
-    /// rise and a slow fall (docs/HYPOTHESES.md H16). Flat levels and spreads use the raw samples.
-    static (List<Phase>, double, double[]) Segment(double[] v, double floor)
-    {
-        var sm = new double[v.Length];
-        for (int i = 0; i < v.Length; i++)
-            sm[i] = i == 0 || i == v.Length - 1 ? v[i]
-                  : Math.Max(Math.Min(v[i - 1], v[i]), Math.Min(Math.Max(v[i - 1], v[i]), v[i + 1]));
-        double range = sm.Max() - sm.Min();
-        double tol = Math.Max(floor, 0.05 * range);
-        while (true)
-        {
-            var ph = Build(sm, v, Rdp(sm, tol), tol);
-            if (ph.Count <= MaxPhases) return (ph, tol, sm);
-            tol *= 2;
+            foreach (var mt in metrics) { if (mt.Key != IntPtr.Zero) Marshal.FreeHGlobal(mt.Key); if (mt.Unit != IntPtr.Zero) Marshal.FreeHGlobal(mt.Unit); }
         }
     }
 
-    /// Breakpoints (sample indices, first and last included) of a Ramer-Douglas-Peucker
-    /// simplification; time is the sample index (samples are evenly spaced).
-    static List<int> Rdp(double[] v, double tol)
+    static string Fail(string why)
     {
-        var keep = new SortedSet<int> { 0, v.Length - 1 };
-        var todo = new Stack<(int, int)>();
-        todo.Push((0, v.Length - 1));
-        while (todo.Count > 0)
-        {
-            var (a, b) = todo.Pop();
-            if (b - a < 2) continue;
-            int worst = -1; double far = tol;
-            for (int i = a + 1; i < b; i++)
-            {
-                double line = v[a] + (v[b] - v[a]) * (i - a) / (b - a);
-                double d = Math.Abs(v[i] - line);
-                if (d > far) { far = d; worst = i; }
-            }
-            if (worst < 0) continue;
-            keep.Add(worst);
-            todo.Push((a, worst));
-            todo.Push((worst, b));
-        }
-        return keep.ToList();
-    }
-
-    /// `v` is the smoothed curve the cuts were made on; `raw` gives flat levels and spreads.
-    static List<Phase> Build(double[] v, double[] raw, List<int> cut, double tol)
-    {
-        var list = new List<Phase>();
-        if (cut.Count == 1) cut.Add(cut[0]); // a single sample: one flat phase
-        for (int k = 0; k + 1 < cut.Count; k++)
-        {
-            int a = cut[k], b = cut[k + 1];
-            if (Math.Abs(v[b] - v[a]) <= tol)
-            {
-                var seg = raw[a..(b + 1)];
-                var ph = new Phase("flat", a, b, v[a], v[b], seg.Average(), seg.Max() - seg.Min());
-                // merge with a previous flat at the same level
-                if (list.Count > 0 && list[^1].Kind == "flat" && Math.Abs(list[^1].Level - ph.Level) <= tol)
-                {
-                    var prev = list[^1];
-                    var all = raw[prev.I0..(b + 1)];
-                    list[^1] = prev with { I1 = b, V1 = v[b], Level = all.Average(), Spread = all.Max() - all.Min() };
-                }
-                else list.Add(ph);
-            }
-            else
-            {
-                string kind = v[b] > v[a] ? "rise" : "fall";
-                // consecutive pieces in the same direction are one rise or fall
-                if (list.Count > 0 && list[^1].Kind == kind) list[^1] = list[^1] with { I1 = b, V1 = v[b] };
-                else list.Add(new Phase(kind, a, b, v[a], v[b], 0, 0));
-            }
-        }
-        return list;
+        if (!warned) Console.Error.WriteLine($"WARNING curves left out: {why}");
+        warned = true;
+        return "\"curves\":null";
     }
 }
 

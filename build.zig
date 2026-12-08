@@ -94,11 +94,24 @@ pub fn build(b: *std.Build) void {
     // ---- runtimer (formerly jobrun): a whole process tree in a Windows job object (time, CPU, memory, I/O, page
     // faults, a 100 ms timeline of cores, clock, memory and GPU). C#, because .NET reaches the
     // Windows performance counters (PDH) most directly; built by `dotnet publish` into one exe.
+    // ---- curves: the suite's one curve-features implementation (src/lib/curves.zig) as
+    // zstrata-curves.dll in zig-out/bin, for runtimer (C#) and any other language.
+    const curves_dll = b.addLibrary(.{ .name = "zstrata-curves", .linkage = .dynamic, .root_module = b.createModule(.{
+        .root_source_file = b.path("modules/curves/dll.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zstrata", .module = lib }},
+    }) });
+    const install_curves = b.addInstallArtifact(curves_dll, .{});
+    b.step("curves", "Build zstrata-curves.dll (timeline features, C ABI) into zig-out/bin").dependOn(&install_curves.step);
+
     const publish = b.addSystemCommand(&.{ "dotnet", "publish", "-c", "Release", "--nologo", "-v", "quiet" });
     publish.addFileArg(b.path("modules/runtimer/runtimer.cs"));
     const run_out = publish.addPrefixedOutputDirectoryArg("--output=", "runtimer");
     const install_run = b.addInstallDirectory(.{ .source_dir = run_out, .install_dir = .bin, .install_subdir = "" });
-    b.step("runtimer", "Build zstrata-runtimer: a process tree's time, memory, cores and clock (needs dotnet)").dependOn(&install_run.step);
+    const runtimer_step = b.step("runtimer", "Build zstrata-runtimer: a process tree's time, memory, cores and clock (needs dotnet)");
+    runtimer_step.dependOn(&install_run.step);
+    runtimer_step.dependOn(&install_curves.step); // its curves come from zstrata-curves.dll
 
     // ThreadSanitizer over the map's threaded tests (names start with "cpu"). Needs LLVM,
     // libc and an explicit linux-gnu target, so it only runs on a Linux host.

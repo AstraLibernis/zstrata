@@ -24,6 +24,8 @@ pub const cpuid = @import("lib/cpuid.zig");
 pub const chase = @import("lib/chase.zig");
 /// The OS behind one interface: clock, pinning, sleep, topology.
 pub const host = @import("cpu/host.zig");
+/// A timeline as data: stats, high/low with times, phases, events (JSON).
+pub const curves = @import("lib/curves.zig");
 
 test {
     _ = @import("cpu/pool.zig");
@@ -31,4 +33,5 @@ test {
     _ = sort;
     _ = cpuid;
     _ = chase;
+    _ = curves;
 }
