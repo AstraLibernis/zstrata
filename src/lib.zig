@@ -18,9 +18,17 @@ pub const Pool = @import("cpu/pool.zig").Pool;
 pub const simd = @import("lib/simd.zig");
 /// Radix sorts for integers, floats, and row indices by a float column.
 pub const sort = @import("lib/sort.zig");
+/// CPUID and its cache list (one decoder for the whole suite).
+pub const cpuid = @import("lib/cpuid.zig");
+/// The pointer chase: cache sizes, the size grid, the random ring, the median over placements.
+pub const chase = @import("lib/chase.zig");
+/// The OS behind one interface: clock, pinning, sleep, topology.
+pub const host = @import("cpu/host.zig");
 
 test {
     _ = @import("cpu/pool.zig");
     _ = simd;
     _ = sort;
+    _ = cpuid;
+    _ = chase;
 }

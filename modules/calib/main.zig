@@ -14,6 +14,7 @@
 //!                                               cpu-counters' kernel share stays ~0
 //! gpu.html (open in headless Edge under zstrata-runtimer): a WebGL shader load -> GPU busy, in the job
 const std = @import("std");
+const chase = @import("zstrata").chase;
 
 const secs = 3;
 
@@ -74,8 +75,9 @@ pub fn main(init: std.process.Init) !void {
     } else return error.UnknownMode;
 }
 
-/// Chase a random cycle through `bytes` (one u32 per 64-byte line) for `secs` seconds, then print
-/// the number of loads, so cpu-counters' L3 requests and misses can be checked against it.
+/// Chase a random cycle through `bytes` (the suite's one ring, src/lib/chase.zig) for `secs`
+/// seconds, then print the number of loads, so cpu-counters' L3 requests and misses can be
+/// checked against it.
 fn chaseFor(io: std.Io, bytes: usize) !void {
     const gpa = std.heap.smp_allocator;
     const lines = bytes / 64;
@@ -83,16 +85,13 @@ fn chaseFor(io: std.Io, bytes: usize) !void {
     defer gpa.free(ring);
     const perm = try gpa.alloc(u32, lines);
     defer gpa.free(perm);
-    for (perm, 0..) |*p, i| p.* = @intCast(i); // zsnag:ok lines < 2^32
     var prng: std.Random.DefaultPrng = .init(7);
-    prng.random().shuffle(u32, perm[1..]);
-    for (0..lines) |i| ring[perm[i] * 16] = perm[(i + 1) % lines] * 16;
-    var p: u32 = 0;
-    for (0..lines) |_| p = ring[p]; // warm
+    chase.link(ring, perm, lines, prng.random());
+    var p = chase.walk(ring, 0, lines); // warm
     const end = std.Io.Clock.awake.now(io).nanoseconds + secs * std.time.ns_per_s;
     var loads: u64 = 0;
     while (std.Io.Clock.awake.now(io).nanoseconds < end) {
-        for (0..100_000) |_| p = ring[p];
+        p = chase.walk(ring, p, 100_000);
         loads += 100_000;
     }
     std.mem.doNotOptimizeAway(p);

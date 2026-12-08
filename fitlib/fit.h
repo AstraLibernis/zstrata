@@ -11,7 +11,7 @@ typedef struct {
     uint64_t l1d, l2, l3;                 /* usable bytes: L1d and L2 per core, L3 shared */
     double l1_ns, l2_ns, l3_ns, ram_ns;   /* latency per dependent load (0 if not measured) */
     uint32_t line;                        /* cache line bytes */
-    uint32_t measured;                    /* 1 measured, 0 the OS's labels */
+    uint32_t measured;                    /* 1 measured, 0 the reported sizes */
 } FitCaches;
 
 typedef struct {

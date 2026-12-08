@@ -19,46 +19,12 @@ const is_x86 = builtin.cpu.arch == .x86_64 or builtin.cpu.arch == .x86;
 
 // ---------------------------------------------------------------- CPUID
 
-const Leaf = struct { a: u32, b: u32, c: u32, d: u32 };
-
-/// Size in bytes of the data (or unified) cache at `level` as CPUID reports it (Intel leaf 4,
-/// AMD 0x8000001D); null when not x86 or not reported.
-pub fn cacheBytes(level: u32) ?u64 {
-    if (!is_x86) return null;
-    const v = cpuid(0, 0);
-    const amd = v.b == 0x6874_7541; // "Auth"
-    if (amd and cpuid(0x8000_0000, 0).a < 0x8000_001D) return null;
-    const leaf: u32 = if (amd) 0x8000_001D else 4;
-    var sub: u32 = 0;
-    while (sub < 16) : (sub += 1) {
-        const c = cpuid(leaf, sub);
-        const kind = c.a & 0x1f;
-        if (kind == 0) return null;
-        if (kind == 2 or (c.a >> 5) & 0x7 != level) continue; // skip instruction caches
-        const ways: u64 = ((c.b >> 22) & 0x3ff) + 1;
-        const parts: u64 = ((c.b >> 12) & 0x3ff) + 1;
-        const line: u64 = (c.b & 0xfff) + 1;
-        return ways * parts * line * (@as(u64, c.c) + 1);
-    }
-    return null;
-}
-
-fn cpuid(leaf: u32, sub: u32) Leaf {
-    if (!is_x86) return .{ .a = 0, .b = 0, .c = 0, .d = 0 };
-    var a: u32 = undefined;
-    var b: u32 = undefined;
-    var c: u32 = undefined;
-    var d: u32 = undefined;
-    asm volatile ("cpuid"
-        : [_] "={eax}" (a),
-          [_] "={ebx}" (b),
-          [_] "={ecx}" (c),
-          [_] "={edx}" (d),
-        : [_] "{eax}" (leaf),
-          [_] "{ecx}" (sub),
-    );
-    return .{ .a = a, .b = b, .c = c, .d = d };
-}
+// One decoder for the suite (src/lib/cpuid.zig): the survey, map and fit read the same caches.
+const cpuid_lib = @import("lib/cpuid.zig");
+const cpuid = cpuid_lib.cpuid;
+/// Size in bytes of the data (or unified) cache at `level` as CPUID reports it; null when not
+/// x86 or not reported.
+pub const cacheBytes = cpuid_lib.cacheBytes;
 
 fn xcr0() u32 {
     if (!is_x86) return 0;
@@ -111,34 +77,23 @@ fn surveyCpuid(w: *std.Io.Writer) !void {
         if (f.a != 0) try w.print("  clocks     base {d} MHz, max {d} MHz, bus {d} MHz (CPUID leaf 0x16)\n", .{ f.a & 0xffff, f.b & 0xffff, f.c & 0xffff });
     }
 
-    // Caches: Intel leaf 4, AMD leaf 0x8000001D (same layout).
-    const amd = std.mem.eql(u8, &vendor, "AuthenticAMD");
-    const cache_leaf: u32 = if (amd) 0x8000_001D else 4;
-    if (amd and cpuid(0x8000_0000, 0).a < 0x8000_001D) return;
+    // Caches: the suite's one decoder (Intel leaf 4, AMD leaf 0x8000001D).
+    var cbuf: [16]cpuid_lib.Cache = undefined;
+    const list = cpuid_lib.caches(&cbuf);
+    if (list.len == 0) return;
     try w.print("  caches    ", .{});
-    var sub: u32 = 0;
-    while (sub < 16) : (sub += 1) {
-        const c = cpuid(cache_leaf, sub);
-        const kind = c.a & 0x1f;
-        if (kind == 0) break;
-        const level = (c.a >> 5) & 0x7;
-        const ways = ((c.b >> 22) & 0x3ff) + 1;
-        const parts = ((c.b >> 12) & 0x3ff) + 1;
-        const line = (c.b & 0xfff) + 1;
-        const sets = c.c + 1;
-        const bytes: u64 = @as(u64, ways) * parts * line * sets;
-        const shared = ((c.a >> 14) & 0xfff) + 1;
-        const k = switch (kind) {
-            1 => "d",
-            2 => "i",
-            else => "",
+    for (list) |c| {
+        const k = switch (c.kind) {
+            .data => "d",
+            .instruction => "i",
+            .unified => "",
         };
-        if (bytes >= 1 << 20 and bytes % (1 << 20) == 0)
-            try w.print(" L{d}{s} {d} MiB", .{ level, k, bytes >> 20 })
+        if (c.bytes >= 1 << 20 and c.bytes % (1 << 20) == 0)
+            try w.print(" L{d}{s} {d} MiB", .{ c.level, k, c.bytes >> 20 })
         else
-            try w.print(" L{d}{s} {d} KiB", .{ level, k, bytes >> 10 });
+            try w.print(" L{d}{s} {d} KiB", .{ c.level, k, c.bytes >> 10 });
         // CPUID gives the most logical CPUs that may share it, not how many do.
-        try w.print(" ({d}-way, {d} B lines, up to {d} threads);", .{ ways, line, shared });
+        try w.print(" ({d}-way, {d} B lines, up to {d} threads);", .{ c.ways, c.line, c.shared });
     }
     try w.print("\n", .{});
 
@@ -325,7 +280,7 @@ const win = struct {
         var wide: [256]u16 = undefined;
         var size: u32 = @sizeOf(@TypeOf(wide));
         if (RegGetValueW(hklm(), std.unicode.utf8ToUtf16LeStringLiteral(key), std.unicode.utf8ToUtf16LeStringLiteral(value), rrf_sz, null, &wide, &size) != 0) return null;
-        const n = std.mem.indexOfScalar(u16, wide[0 .. size / 2], 0) orelse size / 2;
+        const n = std.mem.findScalar(u16, wide[0 .. size / 2], 0) orelse size / 2;
         const len = std.unicode.utf16LeToUtf8(out, wide[0..n]) catch return null;
         return out[0..len];
     }
@@ -429,7 +384,7 @@ fn winPower() WinPower {
     var size: u32 = name.len;
     if (p.friendly(null, s, null, null, &name, &size) == 0 and size >= 2) {
         const wide: []const u16 = @as([*]const u16, @ptrCast(&name))[0 .. size / 2];
-        const n = std.mem.indexOfScalar(u16, wide, 0) orelse wide.len;
+        const n = std.mem.findScalar(u16, wide, 0) orelse wide.len;
         r.plan_len = std.unicode.utf16LeToUtf8(&r.plan, wide[0..n]) catch 0;
     }
     if (p.overlay) |ov| {
@@ -546,7 +501,7 @@ fn surveyLinux(gpa: std.mem.Allocator, io: std.Io, w: *std.Io.Writer) !void {
     if (readSys(io, "/proc/cpuinfo", &b1)) |info| {
         var it = std.mem.splitScalar(u8, info, '\n');
         while (it.next()) |line| if (std.mem.startsWith(u8, line, "microcode")) {
-            try w.print("  microcode  {s}\n", .{std.mem.trim(u8, line[std.mem.indexOfScalar(u8, line, ':').? + 1 ..], " ")});
+            try w.print("  microcode  {s}\n", .{std.mem.trim(u8, line[std.mem.findScalar(u8, line, ':').? + 1 ..], " ")});
             break;
         };
     }
@@ -590,7 +545,7 @@ fn surveyLinux(gpa: std.mem.Allocator, io: std.Io, w: *std.Io.Writer) !void {
         var p: [96]u8 = undefined;
         var v: [160]u8 = undefined;
         const text = readSys(io, std.mem.print(&p, "/sys/devices/system/cpu/vulnerabilities/{s}", .{n}) catch continue, &v) orelse continue;
-        const short = if (std.mem.indexOfScalar(u8, text, ';')) |i| text[0..i] else text;
+        const short = if (std.mem.findScalar(u8, text, ';')) |i| text[0..i] else text;
         try w.print(" {s}: {s};", .{ n, short });
     }
     try w.print("\n", .{});
@@ -678,7 +633,7 @@ pub fn settings(io: std.Io, buf: *[16]Setting) []Setting {
         var t: [64]u8 = undefined;
         if (readSys(io, "/sys/kernel/mm/transparent_hugepage/enabled", &t)) |v| {
             // "always [madvise] never": the bracketed one is in force.
-            const mode: f64 = if (std.mem.indexOf(u8, v, "[always]") != null) 2 else if (std.mem.indexOf(u8, v, "[madvise]") != null) 1 else 0;
+            const mode: f64 = if (std.mem.find(u8, v, "[always]") != null) 2 else if (std.mem.find(u8, v, "[madvise]") != null) 1 else 0;
             add(buf, &n, "huge-pages", mode, "0 never 1 madvise 2 always");
         }
     }

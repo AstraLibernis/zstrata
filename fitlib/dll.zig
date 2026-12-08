@@ -20,7 +20,7 @@ pub const FitCaches = extern struct {
     l3_ns: f64,
     ram_ns: f64,
     line: u32,
-    measured: u32, // 1: sizes measured (quick check or zstrata); 0: the OS's labels
+    measured: u32, // 1: sizes measured (quick check or zstrata); 0: the reported sizes
 };
 
 pub const FitPlan = extern struct {

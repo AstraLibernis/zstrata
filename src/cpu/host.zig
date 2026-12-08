@@ -50,7 +50,7 @@ pub fn threadCpuNs() u64 {
     if (is_windows) {
         var cycles: u64 = 0;
         if (win.QueryThreadCycleTime(std.os.windows.GetCurrentThread(), &cycles) == 0) return 0;
-        return @intFromFloat(@as(f64, @floatFromInt(cycles)) * nsPerCycle());
+        return @trunc(@as(f64, @floatFromInt(cycles)) * nsPerCycle());
     }
     const linux = std.os.linux;
     var ts: linux.timespec = undefined;
@@ -104,6 +104,19 @@ pub fn pin(cpu: u32) void {
     var set: linux.cpu_set_t = @splat(0);
     set[cpu / @bitSizeOf(usize)] |= @as(usize, 1) << @intCast(cpu % @bitSizeOf(usize));
     linux.sched_setaffinity(0, &set) catch |e| report.note("could not pin to cpu {d}: {t}\n", .{ cpu, e });
+}
+
+/// Pin the calling thread to `cpu` and return what to hand `unpin` afterwards, quietly (for
+/// library code running inside someone else's program, such as fit.dll: their thread must get
+/// its affinity back, and no note goes to their stderr). Windows only for now; elsewhere a no-op.
+pub fn pinQuiet(cpu: u32) usize {
+    if (!is_windows or cpu >= @bitSizeOf(usize)) return 0;
+    return win.SetThreadAffinityMask(std.os.windows.GetCurrentThread(), @as(usize, 1) << @intCast(cpu));
+}
+
+/// Undo `pinQuiet` (its return value; 0 means it did not pin).
+pub fn unpin(old: usize) void {
+    if (old != 0) _ = win.SetThreadAffinityMask(std.os.windows.GetCurrentThread(), old);
 }
 
 /// Sleep about `ms` milliseconds. Windows rounds up to its timer tick (often 15.6 ms), which only

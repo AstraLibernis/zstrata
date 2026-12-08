@@ -18,7 +18,6 @@
 const std = @import("std");
 const host = @import("host.zig");
 const report = @import("../report.zig");
-const sysinfo = @import("../sysinfo.zig");
 const Pool = @import("pool.zig").Pool;
 
 test {
@@ -254,97 +253,73 @@ pub fn probeAlu(out: *std.Io.Writer, quick: bool) !void {
 
 // ---------------------------------------------------------------- chase
 
+/// The suite's one pointer chase (sizes, grid, ring, median over placements): src/lib/chase.zig.
+const chase = @import("../lib/chase.zig");
+
 const line_u32 = 16; // u32s per 64-byte cache line
 
-/// One random cycle through every 64-byte line of `ring` (Sattolo's shuffle): ring[p] holds the
+/// One random cycle through every 64-byte line of `ring` (`chase.link`); ring[p] holds the
 /// index of the next line's first u32.
-pub fn buildRing(gpa: std.mem.Allocator, ring: []u32, rand: std.Random, comptime line: usize) !void {
-    const n = ring.len / line;
-    const ord = try gpa.alloc(u32, n);
-    defer gpa.free(ord);
-    for (ord, 0..) |*o, i| o.* = @intCast(i);
-    var i = n;
-    while (i > 1) {
-        i -= 1;
-        std.mem.swap(u32, &ord[i], &ord[rand.uintLessThan(usize, i)]);
-    }
-    for (0..n) |k| ring[ord[k] * line] = ord[(k + 1) % n] * @as(u32, line);
+pub fn buildRing(gpa: std.mem.Allocator, ring: []u32, rand: std.Random) !void {
+    const n = ring.len / line_u32;
+    const perm = try gpa.alloc(u32, n);
+    defer gpa.free(perm);
+    chase.link(ring, perm, n, rand);
 }
 
 const ChaseCtx = struct { ring: []const u32, start: *u32 };
 
 fn chaseWork(ctx: *const ChaseCtx, _: u32, n: u64) void {
-    var p = ctx.start.*;
-    var i: u64 = 0;
-    while (i < n) : (i += 1) p = ctx.ring[p];
     // The next run continues where this one stopped, so repeated runs never re-walk the same
     // recent lines (those would come from a cache).
-    ctx.start.* = p;
+    ctx.start.* = chase.walk(ctx.ring, ctx.start.*, n);
 }
 
-fn sizes(buf: []u64, max: u64) []u64 {
-    var n: usize = 0;
-    var s: u64 = 4 << 10;
-    while (s <= max and n + 1 < buf.len) : (s *= 2) {
-        buf[n] = s;
-        n += 1;
-        if (s + s / 2 <= max) {
-            buf[n] = s + s / 2;
-            n += 1;
-        }
+/// map's way of timing one chase point: `measure`, which grows the run until it is long enough
+/// to time well and takes the median of its repeats (fit's quick check times a fixed count).
+const MapTimer = struct {
+    quick: bool,
+    pub fn time(self: *const MapTimer, ring: []const u32, lines: usize) !f64 {
+        var start: u32 = 0;
+        const ctx: ChaseCtx = .{ .ring = ring[0 .. lines * line_u32], .start = &start };
+        var n: u64 = 1024;
+        const ns = try measure(1, ChaseCtx, &ctx, chaseWork, &n, self.quick);
+        return ns / @as(f64, @floatFromInt(n));
     }
-    return buf[0..n];
-}
+};
 
-/// Buffers timed per size in the placement band (see `probeChase`).
-pub const placements = 3;
-
-/// Where page placement moves a chase: from half of L2 to 4x L3 (CPUID sizes; 256 KiB to
-/// 64 MiB if unknown). L1 is indexed inside one page, so placement cannot matter below; far
-/// past L3 every load goes to RAM whatever the placement.
-fn placementBand() [2]u64 {
-    const l2 = sysinfo.cacheBytes(2) orelse 512 << 10;
-    const l3 = sysinfo.cacheBytes(3) orelse 16 << 20;
-    return .{ l2 / 2, l3 * 4 };
-}
-
-/// ns per load for a random cycle through `s` bytes, on a fresh buffer.
-fn chaseOnce(gpa: std.mem.Allocator, ring: []u32, rng: std.Random, quick: bool) !f64 {
-    @memset(ring, 0);
-    try buildRing(gpa, ring, rng, line_u32);
-    var start: u32 = 0;
-    const ctx: ChaseCtx = .{ .ring = ring, .start = &start };
-    var n: u64 = 1024;
-    const ns = try measure(1, ChaseCtx, &ctx, chaseWork, &n, quick);
-    return ns / @as(f64, @floatFromInt(n));
-}
-
-/// Dependent-load latency from 4 KiB to 1 GiB. In the placement band each size is timed on
-/// `placements` buffers held at once (so each has its own physical pages) and the median is
-/// the `latency` row, with `latency-min` and `latency-max` beside it. L2 and L3 are indexed by
-/// physical address, so which pages a buffer gets decides how its lines collide: at 6 MiB on
-/// the Surface, single buffers read 15-29 ns across runs (docs/HYPOTHESES.md H2, H13).
+/// Dependent-load latency from 4 KiB to 1 GiB on the suite's grid (`chase.grid`: the caches' own
+/// sizes and quarter-octave steps around them, so map's edges land where fit's do: H14). In the
+/// placement band each size is timed on `chase.placements` buffers held at once (so each has
+/// its own physical pages) and the median is the `latency` row, with `latency-min` and
+/// `latency-max` beside it. L2 and L3 are indexed by physical address, so which pages a buffer
+/// gets decides how its lines collide: at 6 MiB on the Surface, single buffers read 15-29 ns
+/// across runs (docs/HYPOTHESES.md H2, H13).
 pub fn probeChase(gpa: std.mem.Allocator, out: *std.Io.Writer, quick: bool) !void {
     const max: u64 = if (quick) 1 << 20 else 1 << 30;
-    const band = placementBand();
-    var buf: [64]u64 = undefined;
+    const caches = chase.sizes();
+    var buf: [128]u64 = undefined;
+    const grid = chase.grid(&buf, caches, 4 << 10, max);
+    // The first buffer covers the whole sweep; the others only as far as the placement band.
+    const extra_bytes = @min(chase.band(caches)[1], max);
+    var rings: [chase.placements][]u32 = undefined;
+    var made: usize = 0;
+    defer for (rings[0..made]) |r| gpa.free(r);
+    while (made < rings.len) : (made += 1) {
+        rings[made] = try gpa.alloc(u32, (if (made == 0) max else extra_bytes) / 4);
+        @memset(rings[made], 0); // touch every page now, not inside a timing
+    }
+    const perm = try gpa.alloc(u32, max / 64);
+    defer gpa.free(perm);
     var rng = std.Random.DefaultPrng.init(7);
-    for (sizes(&buf, max)) |s| {
-        const k: usize = if (s >= band[0] and s <= band[1]) placements else 1;
-        var rings: [placements][]u32 = undefined;
-        var made: usize = 0;
-        defer for (rings[0..made]) |r| gpa.free(r);
-        var ns: [placements]f64 = undefined;
-        while (made < k) : (made += 1) {
-            rings[made] = try gpa.alloc(u32, s / 4);
-            ns[made] = try chaseOnce(gpa, rings[made], rng.random(), quick);
-        }
-        const x: f64 = @floatFromInt(s);
-        std.mem.sortUnstable(f64, ns[0..k], {}, std.sort.asc(f64));
-        try report.write(out, .{ .device = "cpu", .probe = "chase", .variant = "latency", .x = x, .value = ns[k / 2], .unit = "ns", .ns = 0 });
-        if (k > 1) {
-            try report.write(out, .{ .device = "cpu", .probe = "chase", .variant = "latency-min", .x = x, .value = ns[0], .unit = "ns", .ns = 0 });
-            try report.write(out, .{ .device = "cpu", .probe = "chase", .variant = "latency-max", .x = x, .value = ns[k - 1], .unit = "ns", .ns = 0 });
+    const timer: MapTimer = .{ .quick = quick };
+    for (grid) |size| {
+        const p = try chase.point(&rings, perm, size, caches, rng.random(), &timer);
+        const x: f64 = @floatFromInt(size);
+        try report.write(out, .{ .device = "cpu", .probe = "chase", .variant = "latency", .x = x, .value = p.ns, .unit = "ns", .ns = 0 });
+        if (p.buffers > 1) {
+            try report.write(out, .{ .device = "cpu", .probe = "chase", .variant = "latency-min", .x = x, .value = p.min, .unit = "ns", .ns = 0 });
+            try report.write(out, .{ .device = "cpu", .probe = "chase", .variant = "latency-max", .x = x, .value = p.max, .unit = "ns", .ns = 0 });
         }
     }
 }
@@ -575,9 +550,9 @@ pub const Check = struct {
         errdefer gpa.free(ram);
         var rng = std.Random.DefaultPrng.init(11);
         @memset(l1, 0);
-        try buildRing(gpa, l1, rng.random(), line_u32);
+        try buildRing(gpa, l1, rng.random());
         @memset(ram, 0);
-        try buildRing(gpa, ram, rng.random(), line_u32);
+        try buildRing(gpa, ram, rng.random());
         return .{ .l1 = l1, .ram = ram, .quick = quick };
     }
 
@@ -772,7 +747,7 @@ pub fn run(gpa: std.mem.Allocator, out: *std.Io.Writer, name: []const u8, quick:
 test "cpu ring visits every line once" {
     var ring: [16 * 50]u32 = @splat(0);
     var rng = std.Random.DefaultPrng.init(1);
-    try buildRing(std.testing.allocator, &ring, rng.random(), line_u32);
+    try buildRing(std.testing.allocator, &ring, rng.random());
     var seen: [50]bool = @splat(false);
     var p: u32 = 0;
     for (0..50) |_| {

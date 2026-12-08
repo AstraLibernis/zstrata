@@ -20,6 +20,8 @@ pub const survey = @import("survey.zig");
 pub const Pool = @import("cpu/pool.zig").Pool;
 /// Vector width and multiply-add for the build's CPU.
 pub const simd = @import("lib/simd.zig");
+/// The pointer chase shared by map, fit, calib and the GPU's ring (src/lib/chase.zig).
+pub const chase = @import("lib/chase.zig");
 
 test {
     _ = cpu;

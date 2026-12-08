@@ -70,6 +70,9 @@ pub fn main(init: std.process.Init) !void {
             marks_only = true; // internal: the fresh-process half of the disturbance check
         } else if (std.mem.eql(u8, a, "cpu") or std.mem.eql(u8, a, "all")) {
             // the only part this module has
+        } else if (std.mem.eql(u8, a, "-h") or std.mem.eql(u8, a, "--help")) {
+            report.note("{s}\n", .{usage});
+            return;
         } else {
             std.log.err("unknown argument: {s} ({s})", .{ a, usage });
             std.process.exit(2);

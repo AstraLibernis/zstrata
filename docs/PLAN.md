@@ -284,38 +284,43 @@ data that a program or a model can read, not only averages or a CSV to eyeball. 
 **Stopping point:** stairs reads as five flats in 3 of 3 runs. Not chased now: curves on a real
 workload (etiquette's queries), and the same features for cpu-counters' timeline.
 
-## S14 Sharper grid, counters over time, a real workload (branch `windows`, planned 2026-12-08)
+## S14 One implementation per job, counters over time, a real workload (branch `windows`, planned 2026-12-08)
 **Owner:** close H14, give cpu-counters the same timeline features runtimer has, then read a
 real program (etiquette's Level 4 weather job) with both instruments. In that order: step 3
 uses what steps 1 and 2 build. Machine settings stay as they are; nothing runs beside a
 measurement.
 
-**Step 1: H14, map's grid (no download, ~1 short session)**
-- [ ] map's `sizes()` adds the caches' own sizes (L1d, L2, L3 from CPUID) and, inside the
-      placement band (L2/2 to L3x4), steps 2^(1/4) like fit; outside the band it keeps 1.5x/2x.
-- [ ] Test: 4 runs of `zstrata-map --only chase`, then `zstrata-fit --strata <map csv>` on each.
-      Predictions: fit-from-map gives L2 1280 and L3 5792 KiB (= the quick check) in 4 of 4;
-      chase probe <= 20 s (now 10.3 s; the band gets ~2x the points).
-- [ ] If the probe takes too long: fewer placements outside the edges, not fewer points on them.
-- [ ] Re-check map against its calibration (full run, check not disturbed).
+**Rule for S14 (user, 2026-12-08): one implementation per job.** Where modules repeat each
+other, merge into one shared module; after each merge every module must read its calibration
+loads as before. runtimer and cpu-counters stay separate instruments (they read different
+sources, and their disagreement is what found H9); the GPU's chase measures other hardware.
 
-**Step 2: H18, cpu-counters over time (~1-2 sessions)**
-- [ ] cpu-counters already has every sample's timestamp (ETW `TimeStamp`, QPC ticks). Bin the
-      target's samples by time (default 10 ms: one cycles sample is 1M cycles, ~0.25 ms, so bins
-      hold ~40 samples per busy core) into: GHz x cores (cycles/s), IPC, L3 hit %, LLC
-      misses/s, branch misses per 1k instructions, kernel share.
-- [ ] Port runtimer's curve features to Zig as a shared core module (`src/curves.zig`, LGPL) so
-      cpu-counters, and later map, use one implementation: stats, high/low with times,
-      median-of-3 + Ramer-Douglas-Peucker phases, dip/spike/blip events. Unit tests on synthetic
-      steps, ramps and single-sample outliers, matching runtimer's output on the same series.
-- [ ] Emit `curves` in cpu-counters' JSON (same shape as runtimer's) and an optional timeline CSV.
-- [ ] A known shape for it: calib `phases`, 1 s each of spin1 (high IPC, ~no L3 traffic), `l3`
-      chase (low IPC, L3 hit ~100%), `ram` chase (lowest IPC, L3 hit ~20%), on one thread.
-      Prediction: IPC and L3 hit % each read as 3 flats with steps within one 10 ms bin of
-      the program's own phase changes (calib prints them); the cycles curve stays one flat at
-      the 1-core clock.
-- [ ] Cross-check with runtimer on `stairs`: cpu-counters' cycles/s divided by the clock equals
-      runtimer's cores, step by step, within 5%.
+**Step 1: one chase (H14) -- done 2026-12-08**
+- [x] `src/lib/cpuid.zig` (the one CPUID cache decoder; the survey, sysinfo and map use it) and
+      `src/lib/chase.zig` (sizes from CPUID with the OS as fallback and a test that the two agree;
+      the grid; the ring, also at the GPU's 128-byte lines; the median over placements). Each
+      caller keeps its own timing loop (fit: fixed and quick; map: adaptive).
+- [x] fit, map, calib and the GPU's ring use it; fit uses `host.zig`'s clock and a new
+      `pinQuiet`/`unpin` that gives the caller's thread its affinity back (fit.dll runs inside
+      other programs).
+- [x] Re-calibrated: fit 12 checks L2 1280 12/12, L3 5792 10/12, 1.7 s; fit.dll the same, 512
+      partitions; map full run 38 s, 263 rows, not disturbed; calib `l3` hit 99.9%, `ram` 20.0%;
+      all tests (root, GPU) pass.
+- [x] H14: MIXED. L2 agrees 4/4 (was 1024); L3 5792 2/4, 4870 2/4 (was 4096): the 5792 point
+      sits on fit's limit and map's timer reads 2-10% higher (H20, OPEN). Fault R7 (--help) fixed.
+
+**Step 2: one curves implementation (H18)**
+- [ ] `src/lib/curves.zig` (LGPL): stats, high/low with times, median-of-3 + Ramer-Douglas-
+      Peucker phases, dip/spike/blip events, JSON out. Unit tests on synthetic steps, ramps and
+      lone outliers. Exported through the shared DLL (C ABI) for other languages.
+- [ ] runtimer calls it through the DLL and its C# copy is deleted. Check: `stairs` gives the
+      same phases as runtimer's current output (3 runs).
+- [ ] cpu-counters bins its timestamped samples (default 10 ms: ~40 cycle samples per busy core
+      per bin) into GHz x cores, IPC, L3 hit %, LLC misses/s, branch misses per 1k instructions,
+      kernel share, and emits `curves` through the same module, plus an optional timeline CSV.
+- [ ] calib `phases`: 1 s each of spin, `l3` chase, `ram` chase on one thread, printing its
+      own phase times. Prediction: IPC and L3 hit % read as 3 flats, steps within one 10 ms
+      bin; on `stairs`, cycles/s / clock = runtimer's cores within 5%.
 
 **Step 3: H19, curves on a real workload (needs a download: ask first)**
 - [ ] The Level 4 input was deleted to free space. Download again: `by_year/2025.csv.gz`

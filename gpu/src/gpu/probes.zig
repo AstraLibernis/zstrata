@@ -24,6 +24,7 @@ const builtin = @import("builtin");
 const gpu = @import("../gpu.zig");
 const report = @import("core").report;
 const cpu_host = @import("core").host;
+const chase = @import("core").chase;
 const vk = gpu.vk;
 
 const spv = struct {
@@ -346,7 +347,7 @@ fn probeLds(lab: *Lab, out: *std.Io.Writer) !void {
 
 // ---------------------------------------------------------------- caches and VRAM
 
-/// Working-set sizes from 4 KiB to the big buffer, in steps of x sqrt(2).
+/// Working-set sizes from 4 KiB to the big buffer: each power of two and 1.5x it.
 fn sizesList(buf: []u64, max: u64) []u64 {
     var n: usize = 0;
     var s: u64 = 4 << 10;
@@ -439,7 +440,7 @@ fn probeChase(gpa: std.mem.Allocator, lab: *Lab, out: *std.Io.Writer) !void {
     for (sizesList(&size_buf, max)) |s| {
         const ring = try gpa.alloc(u32, s / 4);
         defer gpa.free(ring);
-        buildRing(ring, rng.random());
+        try buildRing(gpa, ring, rng.random());
         try uploadChunked(lab, lab.big.handle, std.mem.sliceAsBytes(ring));
         for (&pipes, stats, [_][]const u8{ "scalar", "vector" }) |*pipe, st, name| {
             var push: ChasePush = .{ .iters = 256 };
@@ -472,22 +473,16 @@ fn measureChase(lab: *Lab, pipe: *const gpu.ComputePipeline, push: *ChasePush, r
 
 const ChasePush = extern struct { iters: u32, mul: u32 = 0, start: u32 = 0 };
 
-/// One random cycle through every 128-byte line of `ring` (Sattolo's shuffle): ring[p] holds
-/// the index of the next line's first u32.
-fn buildRing(ring: []u32, rand: std.Random) void {
+/// One random cycle through every 128-byte line of `ring` (the suite's one ring,
+/// src/lib/chase.zig, at the GPU's line size): ring[p] holds the index of the next line's
+/// first u32.
+fn buildRing(gpa: std.mem.Allocator, ring: []u32, rand: std.Random) !void {
     const line = 32; // u32s per 128-byte cache line
     const n = ring.len / line;
     @memset(ring, 0);
-    const order = std.heap.page_allocator.alloc(u32, n) catch @panic("OOM");
-    defer std.heap.page_allocator.free(order);
-    for (order, 0..) |*o, i| o.* = @intCast(i);
-    var i = n;
-    while (i > 1) {
-        i -= 1;
-        const j = rand.uintLessThan(usize, i);
-        std.mem.swap(u32, &order[i], &order[j]);
-    }
-    for (0..n) |k| ring[order[k] * line] = order[(k + 1) % n] * line;
+    const perm = try gpa.alloc(u32, n);
+    defer gpa.free(perm);
+    chase.linkStride(line, ring, perm, n, rand);
 }
 
 // ---------------------------------------------------------------- matrix units
@@ -791,7 +786,7 @@ test "gpu stream reads the blocks in strict sweep order" {
 test "gpu ring visits every line once" {
     var ring: [32 * 50]u32 = undefined;
     var rng = std.Random.DefaultPrng.init(1);
-    buildRing(&ring, rng.random());
+    try buildRing(std.testing.allocator, &ring, rng.random());
     var seen: [50]bool = @splat(false);
     var p: u32 = 0;
     for (0..50) |_| {

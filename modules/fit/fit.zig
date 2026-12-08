@@ -3,7 +3,7 @@
 
 //! fit: place a data structure in the right memory layer (studies/cache-fitting.md C5/C6).
 //!
-//! Where the caches are: the OS reports their sizes (`caches`); a quick check (`probe`, about
+//! Where the caches are: the CPU reports their sizes (`caches`: CPUID, the OS as fallback); a quick check (`probe`, about
 //! half a second, once per machine, saved by `machine`) times dependent loads around each
 //! reported edge and keeps the size up to which each layer really stays fast. A zstrata CSV
 //! (`fromStrata`), when there is one, can stand in for the quick check.
@@ -19,9 +19,11 @@ pub const Caches = struct {
     l1d: u64 = 32 << 10, // per core
     l2: u64 = 1 << 20, // per core
     l3: u64 = 8 << 20, // shared
+    /// Reported by the machine (CPUID or the OS), not the defaults. (Named before CPUID was
+    /// the source; kept, fit.dll's C struct carries it.)
     from_os: bool = false,
     /// The sizes are where latency was measured to stay flat (quick check or zstrata), not the
-    /// OS's labels; the latencies below are filled in.
+    /// reported sizes; the latencies below are filled in.
     measured: bool = false,
     l1_ns: f64 = 0,
     l2_ns: f64 = 0,
@@ -29,41 +31,16 @@ pub const Caches = struct {
     ram_ns: f64 = 0,
 };
 
-extern "kernel32" fn GetLogicalProcessorInformationEx(rel: u32, buf: ?*anyopaque, len: *u32) callconv(.winapi) c_int;
-extern "kernel32" fn QueryPerformanceCounter(t: *i64) callconv(.winapi) c_int;
-extern "kernel32" fn QueryPerformanceFrequency(f: *i64) callconv(.winapi) c_int;
-extern "kernel32" fn GetCurrentThread() callconv(.winapi) ?*anyopaque;
-extern "kernel32" fn SetThreadAffinityMask(thread: ?*anyopaque, mask: usize) callconv(.winapi) usize;
+/// The suite's shared code: the chase (sizes, grid, ring, placements) and the host clock and pinning.
+const zs = @import("zstrata");
+const shared = zs.chase;
+const host = zs.host;
 
-/// This machine's data-cache sizes, from the OS (Windows); conservative defaults elsewhere or
-/// if the query fails.
+/// This machine's data-cache sizes from the suite's one source (`chase.sizes`: CPUID, else the
+/// OS's report, else conservative defaults).
 pub fn caches() Caches {
-    var c: Caches = .{};
-    if (builtin.os.tag != .windows) return c;
-    var buf: [16384]u8 align(8) = undefined;
-    var len: u32 = buf.len;
-    if (GetLogicalProcessorInformationEx(2, &buf, &len) == 0) return c; // 2 = RelationCache
-    var off: usize = 0;
-    while (off + 20 <= len) {
-        // SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX: Relationship u32, Size u32, then
-        // CACHE_RELATIONSHIP: Level u8, Associativity u8, LineSize u16, CacheSize u32, Type u32
-        const size = std.mem.readInt(u32, buf[off + 4 ..][0..4], .little);
-        if (size == 0) break;
-        const level = buf[off + 8];
-        const line = std.mem.readInt(u16, buf[off + 10 ..][0..2], .little);
-        const bytes = std.mem.readInt(u32, buf[off + 12 ..][0..4], .little);
-        const kind = std.mem.readInt(u32, buf[off + 16 ..][0..4], .little); // 0 unified, 1 instr, 2 data
-        if (kind != 1) switch (level) {
-            1 => c.l1d = bytes,
-            2 => c.l2 = bytes,
-            3 => c.l3 = bytes,
-            else => {},
-        };
-        if (line != 0) c.line = line;
-        c.from_os = true;
-        off += size;
-    }
-    return c;
+    const s = shared.sizes();
+    return .{ .line = s.line, .l1d = s.l1d, .l2 = s.l2, .l3 = s.l3, .from_os = s.from != .default };
 }
 
 /// One measured point: working-set bytes and ns per dependent load.
@@ -79,7 +56,7 @@ fn at(pts: []const Pt, x: u64) ?usize {
     return null;
 }
 
-/// The usable edges, anchored on the OS's labels: each layer's base latency is read well inside
+/// The usable edges, anchored on the reported sizes: each layer's base latency is read well inside
 /// it (L1 at half its size, L2 and L3 at twice the layer below), and the layer ends at the last
 /// size, walking up from there, still within 1.5x of that base (and at most twice the label).
 /// Anchoring keeps a point caught between two layers from starting a false layer.
@@ -130,112 +107,73 @@ pub fn fromStrata(csv: []const u8, os: Caches) Caches {
         const x = std.fmt.parseFloat(f64, cols[3]) catch continue;
         const ns = std.fmt.parseFloat(f64, cols[5]) catch continue;
         if (x < 1 or x > 1e15 or ns <= 0) continue;
-        pts[n] = .{ .x = @intFromFloat(x), .ns = ns }; // zsnag:ok x checked in range above
+        pts[n] = .{ .x = @trunc(x), .ns = ns }; // zsnag:ok x checked in range above
         n += 1;
     }
     std.mem.sortUnstable(Pt, pts[0..n], {}, ptLess);
     return edges(pts[0..n], os);
 }
 
-fn nowTicks() i64 {
-    var t: i64 = 0;
-    _ = QueryPerformanceCounter(&t);
-    return t;
-}
-
-/// ns per load, chasing a random cycle through the first `lines` cache lines of `ring`
-/// (one u32 per 64-byte line: ring[i * 16] holds the next line's index * 16).
-fn chase(ring: []u32, perm: []u32, lines: usize, rng: std.Random, tick_ns: f64) f64 {
-    for (perm[0..lines], 0..) |*p, i| p.* = @intCast(i); // zsnag:ok lines <= ring.len / 16 < 2^32
-    rng.shuffle(u32, perm[1..lines]); // keep line 0 first so the start is known
-    for (0..lines) |i| ring[perm[i] * 16] = perm[(i + 1) % lines] * 16;
-    const loads: usize = 1 << 18;
-    var p: u32 = 0;
-    for (0..@min(lines, loads)) |_| p = ring[p]; // warm: one pass (capped) puts it in its layer
-    var best: f64 = std.math.inf(f64);
-    for (0..3) |_| { // 3 timings, keep the fastest: interference only ever adds time
-        const t0 = nowTicks();
-        for (0..loads) |_| p = ring[p];
-        const t1 = nowTicks();
-        best = @min(best, @as(f64, @floatFromInt(t1 - t0)) * tick_ns / loads);
+/// fit's way of timing one chase point: a fixed 2^18 loads after one warming pass, the fastest of
+/// 3 (interference only ever adds time). Fixed and short, so the whole check takes ~2 s (map's
+/// probe times the same points adaptively and takes longer).
+const QuickTimer = struct {
+    pub fn time(_: *const QuickTimer, ring: []const u32, lines: usize) !f64 {
+        const loads: u64 = 1 << 18;
+        var p = shared.walk(ring, 0, @min(lines, loads)); // warm: one pass (capped) puts it in its layer
+        var best: f64 = std.math.inf(f64);
+        for (0..3) |_| {
+            const t0 = host.nowNs();
+            p = shared.walk(ring, p, loads);
+            const t1 = host.nowNs();
+            best = @min(best, @as(f64, @floatFromInt(t1 - t0)) / @as(f64, @floatFromInt(loads)));
+        }
+        std.mem.doNotOptimizeAway(p);
+        return best;
     }
-    std.mem.doNotOptimizeAway(p);
-    return best;
-}
+};
 
-/// Separate buffers each point past L1 is timed on (median taken). L2 and L3 are indexed by
-/// physical address, so how a buffer's random physical pages collide in them sets its
-/// latency near a cache's edge: at 6 MiB on an 8 MiB L3, buffers differed by 37% while each
-/// buffer repeated within a few % (zstrata docs/HYPOTHESES.md H2).
-pub const placements = 3;
+/// Separate buffers each point in the placement band is timed on (median taken): L2 and L3 are
+/// indexed by physical address, so how a buffer's random physical pages collide in them sets
+/// its latency near a cache's edge (zstrata docs/HYPOTHESES.md H2, H11).
+pub const placements = shared.placements;
 
-/// One point of the sweep: inside L1 one buffer (L1 is indexed by virtual address, placement
-/// cannot matter), past it the median over every placement.
-fn point(ring: []u32, extra: []const []u32, perm: []u32, lines: usize, l1d: u64, rng: std.Random, tick_ns: f64) f64 {
-    const first = chase(ring, perm, lines, rng, tick_ns);
-    if (lines * 64 <= l1d) return first;
-    var ns: [placements]f64 = undefined;
-    ns[0] = first;
-    for (extra, 1..) |r, k| ns[k] = chase(r, perm, lines, rng, tick_ns);
-    return median(ns[0 .. extra.len + 1]);
-}
-
-/// Median of a few values (sorts them).
-fn median(xs: []f64) f64 {
-    std.mem.sortUnstable(f64, xs, {}, std.sort.asc(f64));
-    return xs[xs.len / 2];
-}
-
-/// The quick check: dependent-load latency from L1 to RAM in quarter-octave steps, on one
-/// pinned core after a 50 ms spin to bring the clock up; past L1 each point is the median over
-/// `placements` buffers; then `edges`.
+/// The quick check: dependent-load latency from 16 KiB to twice L3 on the suite's grid (the
+/// caches' own sizes, quarter-octave steps around them: the same points map's probe times),
+/// plus one RAM point, on one pinned core after a 50 ms spin to bring the clock up; then `edges`.
 pub fn probe(gpa: std.mem.Allocator, os: Caches) !Caches {
     if (builtin.os.tag != .windows) return os;
-    var freq: i64 = 0;
-    if (QueryPerformanceFrequency(&freq) == 0 or freq <= 0) return os;
-    const tick_ns = 1e9 / @as(f64, @floatFromInt(freq));
+    const s: shared.Sizes = .{ .line = os.line, .l1d = os.l1d, .l2 = os.l2, .l3 = os.l3 };
     const top: u64 = @max(os.l3 * 8, 64 << 20); // RAM point: well past L3
-    const ring = try gpa.alloc(u32, top / 4);
-    defer gpa.free(ring);
+    const sweep_top: u64 = os.l3 * 2;
+    // All alive at once, so each holds its own physical pages: the first holds the RAM point,
+    // the others are as large as the sweep.
+    var rings: [placements][]u32 = undefined;
+    var made: usize = 0;
+    defer for (rings[0..made]) |r| gpa.free(r);
+    while (made < rings.len) : (made += 1) {
+        rings[made] = try gpa.alloc(u32, (if (made == 0) top else sweep_top) / 4);
+        @memset(rings[made], 0); // touch every page now, not inside a timing
+    }
     const perm = try gpa.alloc(u32, top / 64);
     defer gpa.free(perm);
-    @memset(ring, 0); // touch every page now, not inside a timing
-    // The other placements: buffers as large as the sweep goes (2x L3), all alive at once so
-    // each holds its own physical pages.
-    const sweep_top: u64 = os.l3 * 2;
-    var extra: [placements - 1][]u32 = undefined;
-    var made: usize = 0;
-    defer for (extra[0..made]) |r| gpa.free(r);
-    while (made < extra.len) : (made += 1) {
-        extra[made] = try gpa.alloc(u32, sweep_top / 4);
-        @memset(extra[made], 0);
-    }
-    const thread = GetCurrentThread();
-    const old = SetThreadAffinityMask(thread, 1 << 2); // one core (not core 0: interrupts)
-    defer if (old != 0) {
-        _ = SetThreadAffinityMask(thread, old);
-    };
-    const spin_end = nowTicks() + @divTrunc(freq, 20); // 50 ms
+    const old = host.pinQuiet(2); // one core (not core 0: interrupts); the caller's affinity comes back
+    defer host.unpin(old);
+    const spin_end = host.nowNs() + 50 * std.time.ns_per_ms;
     var spin: u64 = 0;
-    while (nowTicks() < spin_end) spin +%= 1;
+    while (host.nowNs() < spin_end) spin +%= 1;
     std.mem.doNotOptimizeAway(spin);
     var prng: std.Random.DefaultPrng = .init(0x5eed);
-    var pts: [64]Pt = undefined;
+    const timer: QuickTimer = .{};
+    var buf: [64]u64 = undefined;
+    var pts: [65]Pt = undefined;
     var n: usize = 0;
-    var x: f64 = 16 << 10;
-    while (n < pts.len - 1 and x <= @as(f64, @floatFromInt(os.l3 * 2))) : (x *= 1.189207115) { // 2^(1/4)
-        const lines: usize = @trunc(x / 64); // x bounded by l3 * 2
-        pts[n] = .{ .x = lines * 64, .ns = point(ring, &extra, perm, lines, os.l1d, prng.random(), tick_ns) };
+    for (shared.grid(&buf, s, 16 << 10, sweep_top)) |size| {
+        pts[n] = .{ .x = size, .ns = (try shared.point(&rings, perm, size, s, prng.random(), &timer)).ns };
         n += 1;
     }
-    for ([_]u64{ os.l1d, os.l2, os.l3 }) |label| { // the labels themselves: the grid steps over them
-        if (n == pts.len - 1 or label < 64 or label > sweep_top) continue;
-        pts[n] = .{ .x = label, .ns = point(ring, &extra, perm, label / 64, os.l1d, prng.random(), tick_ns) };
-        n += 1;
-    }
-    pts[n] = .{ .x = top, .ns = chase(ring, perm, top / 64, prng.random(), tick_ns) };
+    pts[n] = .{ .x = top, .ns = (try shared.point(&rings, perm, top, s, prng.random(), &timer)).ns };
     n += 1;
-    std.mem.sortUnstable(Pt, pts[0..n], {}, ptLess);
     return edges(pts[0..n], os);
 }
 
@@ -345,6 +283,8 @@ pub fn defaultCachePath(gpa: std.mem.Allocator, environ: std.process.Environ) ?[
     return std.Io.Dir.path.join(gpa, &.{ base, "fit", "caches.txt" }) catch null;
 }
 
+const usage = "usage: zstrata-fit [--strata zstrata.csv] [--reprobe] <entries> <bytes-per-entry> <random|order> [threads]";
+
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const a = init.arena.allocator();
@@ -361,15 +301,27 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, args[1], "--strata") and args.len > 2) {
             strata = args[2];
             args = args[2..];
-        } else return error.UnknownOption;
+        } else if (std.mem.eql(u8, args[1], "--help")) {
+            try out.print("{s}\n", .{usage});
+            try out.flush();
+            return;
+        } else {
+            std.log.err("unknown option {s}\n{s}", .{ args[1], usage });
+            std.process.exit(2);
+        }
+    }
+    if (args.len > 1 and std.mem.eql(u8, args[1], "-h")) {
+        try out.print("{s}\n", .{usage});
+        try out.flush();
+        return;
     }
     // The environment, as fit.dll reads it; options on the command line win.
     const environ = init.minimal.environ;
     if (strata == null) strata = environ.getAlloc(a, "FIT_STRATA") catch null;
     if (environ.getAlloc(a, "FIT_REPROBE")) |v| reprobe = reprobe or std.mem.eql(u8, v, "1") else |_| {}
     const os = caches();
-    try out.print("OS reports:  L1d {d} KiB, L2 {d} KiB, L3 {d} KiB, line {d} B{s}\n", .{
-        os.l1d >> 10, os.l2 >> 10, os.l3 >> 10, os.line, if (os.from_os) "" else " (defaults: query failed)",
+    try out.print("reported:    L1d {d} KiB, L2 {d} KiB, L3 {d} KiB, line {d} B{s}\n", .{
+        os.l1d >> 10, os.l2 >> 10, os.l3 >> 10, os.line, if (os.from_os) " (CPUID)" else " (defaults: CPUID and the OS listed no caches)",
     });
     const t0 = std.Io.Clock.awake.now(io);
     const c = try machine(io, a, strata, defaultCachePath(a, init.minimal.environ), reprobe);
@@ -378,7 +330,7 @@ pub fn main(init: std.process.Init) !void {
         c.l1d >> 10, c.l1_ns, c.l2 >> 10, c.l2_ns, c.l3 >> 10, c.l3_ns, c.ram_ns, if (strata != null) "zstrata" else "quick check", ms,
     }) else try out.print("usable:      not measured; planning with the OS sizes\n", .{});
     if (args.len < 4) {
-        try out.print("usage: fit [--strata zstrata.csv] [--reprobe] <entries> <bytes-per-entry> <random|order> [threads]\n", .{});
+        try out.print("{s}\n", .{usage});
         try out.flush();
         return;
     }

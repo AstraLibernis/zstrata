@@ -54,6 +54,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("modules/fit/fit.zig"),
         .target = target,
         .optimize = optimize,
+        .imports = &.{.{ .name = "zstrata", .module = lib }}, // the shared chase, clock, pinning
     });
     module(b, "fit", "Cache edges (0.7 s check, saved per machine) and partition plans", fit_mod, test_step);
 
@@ -87,6 +88,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("modules/calib/main.zig"),
         .target = target,
         .optimize = optimize,
+        .imports = &.{.{ .name = "zstrata", .module = lib }}, // the shared chase
     }), test_step);
 
     // ---- runtimer (formerly jobrun): a whole process tree in a Windows job object (time, CPU, memory, I/O, page
