@@ -72,6 +72,22 @@ pub fn build(b: *std.Build) void {
     to_bin.addCopyFileToSource(dll.getEmittedPdb(), "fitlib/bin/fit.pdb");
     b.step("fitlib", "Build fit.dll into fitlib/bin (for Go, Rust, C, any language)").dependOn(&to_bin.step);
 
+    // ---- pmc: the CPU's own counters for any command (Windows: wpr.exe; elevated, hypervisor
+    // off). Build it ReleaseSafe: `zig build pmc -Doptimize=ReleaseSafe`.
+    module(b, "pmc", "CPU counters for any command, per function and line, with a history", b.createModule(.{
+        .root_source_file = b.path("modules/pmc/main.zig"),
+        .target = target,
+        .optimize = optimize,
+    }), test_step);
+
+    // ---- calib: known loads (spin, hold, L3 and RAM chases) that every instrument must read
+    // correctly before its numbers are trusted.
+    module(b, "calib", "Known loads for calibrating the instruments", b.createModule(.{
+        .root_source_file = b.path("modules/calib/main.zig"),
+        .target = target,
+        .optimize = optimize,
+    }), test_step);
+
     // ThreadSanitizer over the map's threaded tests (names start with "cpu"). Needs LLVM,
     // libc and an explicit linux-gnu target, so it only runs on a Linux host.
     const tsan_target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu });
