@@ -20,9 +20,9 @@
 const std = @import("std");
 const gpu = @import("../gpu.zig");
 const vk = gpu.vk;
-const report = @import("../report.zig");
-const clock = @import("../cpu/probes.zig");
-const host = @import("../cpu/host.zig");
+const report = @import("core").report;
+const clock = @import("core").cpu;
+const host = @import("core").host;
 const Lab = @import("../gpu/probes.zig").Lab;
 const gpu_probes = @import("../gpu/probes.zig");
 

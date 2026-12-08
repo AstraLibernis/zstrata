@@ -12,8 +12,8 @@
 const std = @import("std");
 const builtin = @import("builtin");
 pub const vk = @import("vulkan");
-const host = @import("cpu/host.zig");
-const report = @import("report.zig");
+const host = @import("core").host;
+const report = @import("core").report;
 
 const validation_layer: [*:0]const u8 = "VK_LAYER_KHRONOS_validation";
 

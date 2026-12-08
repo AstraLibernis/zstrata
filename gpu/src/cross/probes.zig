@@ -22,12 +22,12 @@
 const std = @import("std");
 const gpu = @import("../gpu.zig");
 const vk = gpu.vk;
-const report = @import("../report.zig");
-const clock = @import("../cpu/probes.zig");
-const cpu_host = @import("../cpu/host.zig");
+const report = @import("core").report;
+const clock = @import("core").cpu;
+const cpu_host = @import("core").host;
 const gpu_probes = @import("../gpu/probes.zig");
 const Lab = gpu_probes.Lab;
-const Pool = @import("../cpu/pool.zig").Pool;
+const Pool = @import("core").Pool;
 
 const spv = struct {
     const saxpy align(@alignOf(u32)) = @embedFile("saxpy.spv").*;

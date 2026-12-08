@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AstraLibernis
 
-const std = @import("std");
+//! zstrata (Windows branch): a measurement suite built as modules. Build or run only the one
+//! you need; each is its own program in zig-out/bin.
+//!
+//!     zig build map    zstrata-map: the CPU and memory layers, the machine survey, the check
+//!     zig build test   the core's and the map's tests
+//!
+//! The GPU module is its own build package: `cd gpu && zig build` (Vulkan is needed only there).
+//! Adding a module: a folder under src/ or modules/, one `module(...)` line below, one row in
+//! README's module table.
 
-const shaders = [_][]const u8{ "fma32", "fma16", "lds_bw", "stream", "chase", "coop_f16", "coop_bf16", "coop_f8", "coop_i8", "mlp_reg", "mlp_lds", "mlp_lds4", "mlp_mem", "mlp_mem4", "saxpy", "trees", "chains" };
-const shader_includes = [_][]const u8{ "fma.glsl", "coop.glsl", "mlp.glsl" };
+const std = @import("std");
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -18,23 +25,43 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     const lib_tests = b.addRunArtifact(b.addTest(.{ .root_module = lib }));
-    b.step("test-lib", "Run the library's tests (no GPU needed)").dependOn(&lib_tests.step);
+    b.step("test-lib", "Run the library's tests").dependOn(&lib_tests.step);
+    // Kept so older users of the library still configure; nothing here needs Vulkan any more.
+    _ = b.option(bool, "lib-only", "Accepted for compatibility (the root package no longer needs Vulkan)");
 
-    // A project that only imports the library passes this, so the measuring program, and with
-    // it the Vulkan packages and the shader compiler, are never touched.
-    const lib_only = b.option(bool, "lib-only", "Only the library module: skip the measuring program") orelse false;
-    if (lib_only) return;
+    // The shared core for modules in other build packages (gpu/): report, host, sysinfo, the
+    // CPU probes and the disturbance check.
+    _ = b.addModule("core", .{
+        .root_source_file = b.path("src/core.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
 
-    // Null while the Vulkan packages are still being fetched; the build then runs again.
-    const exe_mod = rootModule(b, target, optimize, false) orelse return;
-    const exe = b.addExecutable(.{ .name = "zstrata", .root_module = exe_mod });
-    b.installArtifact(exe);
-    const run = b.addRunArtifact(exe);
-    useLocalVulkan(b, run);
-    run.addPassthruArgs();
-    b.step("run", "Measure the machine (parts: cpu link gpu cross all)").dependOn(&run.step);
+    const test_step = b.step("test", "Run the tests of every module in this package");
+    test_step.dependOn(&lib_tests.step);
 
-    // The page: docs/page/strata.html from its source, the chart helpers and the CSV.
+    // ---- map: the CPU and memory layers.
+    const map_mod = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    module(b, "map", "The CPU and memory layers, the survey and the check", map_mod, test_step);
+
+    // ThreadSanitizer over the map's threaded tests (names start with "cpu"). Needs LLVM,
+    // libc and an explicit linux-gnu target, so it only runs on a Linux host.
+    const tsan_target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu });
+    const filter = b.option([]const u8, "test-filter", "Only tests whose name contains this (test-tsan: default \"cpu\")");
+    const tsan_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = tsan_target,
+        .optimize = optimize,
+        .link_libc = true,
+        .sanitize_thread = true,
+    }), .filters = &.{filter orelse "cpu"}, .use_llvm = true });
+    b.step("test-tsan", "Run the CPU-side (threaded) tests under ThreadSanitizer").dependOn(&b.addRunArtifact(tsan_tests).step);
+
+    // ---- reporting helpers over run CSVs.
     const page = b.addRunArtifact(b.addExecutable(.{ .name = "page", .root_module = b.createModule(.{
         .root_source_file = b.path("tools/page.zig"),
         .target = target,
@@ -43,7 +70,6 @@ pub fn build(b: *std.Build) void {
     page.setCwd(b.path("."));
     b.step("page", "Rebuild docs/page/strata.html from docs/data/strata.csv").dependOn(&page.step);
 
-    // Repeatability: per-measurement median, range and spread over several run CSVs.
     const spread_mod = b.createModule(.{
         .root_source_file = b.path("tools/spread.zig"),
         .target = target,
@@ -53,90 +79,19 @@ pub fn build(b: *std.Build) void {
     spread.setCwd(b.path("."));
     spread.addPassthruArgs();
     b.step("spread", "Compare run CSVs: zig build spread -- a.csv b.csv ...").dependOn(&spread.step);
-
-    // Tests open the real GPU; there is no mock.
-    const tests = b.addRunArtifact(b.addTest(.{ .root_module = exe_mod }));
-    useLocalVulkan(b, tests);
-    const test_step = b.step("test", "Run all tests (CPU and GPU)");
-    test_step.dependOn(&tests.step);
-    test_step.dependOn(&lib_tests.step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = spread_mod })).step);
-
-    // ThreadSanitizer over the CPU-side tests (names start with "cpu"); the GPU tests stay out
-    // because the Vulkan driver isn't instrumented. Needs LLVM, libc and an explicit
-    // linux-gnu target.
-    const tsan_target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu });
-    const filter = b.option([]const u8, "test-filter", "Only tests whose name contains this (test-tsan: default \"cpu\")");
-    const tsan_tests = b.addTest(.{ .root_module = rootModule(b, tsan_target, optimize, true) orelse return, .filters = &.{filter orelse "cpu"}, .use_llvm = true });
-    const tsan_run = b.addRunArtifact(tsan_tests);
-    useLocalVulkan(b, tsan_run);
-    b.step("test-tsan", "Run the CPU-side (threaded) tests under ThreadSanitizer").dependOn(&tsan_run.step);
 }
 
-fn rootModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, tsan: bool) ?*std.Build.Module {
-    const headers = b.lazyDependency("vulkan_headers", .{}) orelse return null;
-    const vulkan = (b.lazyDependency("vulkan", .{
-        .registry = headers.path("registry/vk.xml"),
-    }) orelse return null).module("vulkan-zig");
-    // libc so std.DynLib uses the system dlopen: the loader and the RADV driver it pulls in are
-    // ordinary glibc shared objects.
-    const mod = b.createModule(.{
-        .root_source_file = b.path("src/main.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = true,
-        .sanitize_thread = if (tsan) true else null,
-        .imports = &.{
-            .{ .name = "vulkan", .module = vulkan },
-        },
-    });
-    for (shaders) |name| {
-        mod.addAnonymousImport(b.fmt("{s}.spv", .{name}), .{ .root_source_file = compileShader(b, name) });
-    }
-    return mod;
-}
-
-/// shaders/<name>.comp -> SPIR-V with the persisted glslc, importable as "<name>.spv".
-fn compileShader(b: *std.Build, name: []const u8) std.Build.LazyPath {
-    const prefix = vulkanPrefix(b) orelse @panic("set HOME (USERPROFILE on Windows) or VKPREFIX to find glslc");
-    const exe = if (hostIsWindows(b)) "glslc.exe" else "glslc";
-    const glslc = b.addSystemCommand(&.{ b.fmt("{s}/bin/{s}", .{ prefix, exe }), "--target-env=vulkan1.3", "-O", "-o" });
-    const spv = glslc.addOutputFileArg(b.fmt("{s}.spv", .{name}));
-    glslc.addFileArg(b.path(b.fmt("shaders/{s}.comp", .{name})));
-    for (shader_includes) |inc| glslc.addFileInput(b.path(b.fmt("shaders/{s}", .{inc})));
-    if (!hostIsWindows(b)) glslc.setEnvironmentVariable("LD_LIBRARY_PATH", b.fmt("{s}/lib64", .{prefix}));
-    return spv;
-}
-
-fn hostIsWindows(b: *std.Build) bool {
-    return b.graph.host.result.os.tag == .windows;
-}
-
-/// Where glslc lives: `$VKPREFIX`, else the persisted Vulkan stack `~/.local/vulkan/usr` on Linux,
-/// or the shaderc junction `%USERPROFILE%\.local\shaderc` on Windows (the driver ships the loader).
-fn vulkanPrefix(b: *std.Build) ?[]const u8 {
-    const env = &b.graph.environ_map;
-    if (env.get("VKPREFIX")) |p| return p;
-    if (hostIsWindows(b)) return b.fmt("{s}/.local/shaderc", .{env.get("USERPROFILE") orelse env.get("HOME") orelse return null});
-    return b.fmt("{s}/.local/vulkan/usr", .{env.get("HOME") orelse return null});
-}
-
-/// Point a run step at the Vulkan stack persisted under ~/.local/vulkan (same variables as
-/// tools/env.sh). VKPREFIX overrides the location. Windows needs only the validation layer's
-/// folder (`%USERPROFILE%\.local\vk-layers`, `$VKLAYERS` overrides): the AMD driver installs
-/// vulkan-1.dll and registers its own ICD.
-fn useLocalVulkan(b: *std.Build, run: *std.Build.Step.Run) void {
-    const env = &b.graph.environ_map;
-    if (hostIsWindows(b)) {
-        const layers = env.get("VKLAYERS") orelse b.fmt("{s}/.local/vk-layers", .{env.get("USERPROFILE") orelse return});
-        run.setEnvironmentVariable("VK_ADD_LAYER_PATH", layers);
-        return;
-    }
-    const prefix = vulkanPrefix(b) orelse return;
-    const lib = b.fmt("{s}/lib64", .{prefix});
-    run.setEnvironmentVariable("LD_LIBRARY_PATH", if (env.get("LD_LIBRARY_PATH")) |old| b.fmt("{s}:{s}", .{ lib, old }) else lib);
-    run.setEnvironmentVariable("VK_DRIVER_FILES", b.fmt("{s}/share/vulkan/icd.d/radeon_icd.x86_64.json", .{prefix}));
-    run.setEnvironmentVariable("VK_ADD_LAYER_PATH", b.fmt("{s}/share/vulkan/explicit_layer.d", .{prefix}));
-    run.setEnvironmentVariable("MESA_VK_IGNORE_CONFORMANCE_WARNING", "1");
-    run.setEnvironmentVariable("AMDGPU_ASIC_ID_TABLE_PATHS", b.fmt("{s}/share/libdrm", .{prefix}));
+/// One Zig module of the suite: `zig build <name>` builds and installs `zstrata-<name>` only;
+/// `zig build run-<name> -- args` runs it; its tests join `zig build test`.
+fn module(b: *std.Build, name: []const u8, about: []const u8, root: *std.Build.Module, test_step: *std.Build.Step) void {
+    const exe = b.addExecutable(.{ .name = b.fmt("zstrata-{s}", .{name}), .root_module = root });
+    const install = b.addInstallArtifact(exe, .{});
+    b.step(name, b.fmt("Build zstrata-{s}: {s}", .{ name, about })).dependOn(&install.step);
+    b.getInstallStep().dependOn(&install.step);
+    const run = b.addRunArtifact(exe);
+    run.step.dependOn(&install.step);
+    run.addPassthruArgs();
+    b.step(b.fmt("run-{s}", .{name}), b.fmt("Run zstrata-{s}", .{name})).dependOn(&run.step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = root })).step);
 }
