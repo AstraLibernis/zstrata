@@ -108,7 +108,7 @@ fn measure(threads: u32, comptime Ctx: type, ctx: *const Ctx, comptime work: fn 
         n.* *= if (t < target_ns / 64) 8 else 2;
         t = try team(threads, Ctx, ctx, work, n.*);
     }
-    n.* = @intFromFloat(@max(1, @as(f64, @floatFromInt(n.*)) * target_ns / t));
+    n.* = @trunc(@max(1, @as(f64, @floatFromInt(n.*)) * target_ns / t));
     var xs: [reps]f64 = undefined;
     for (&xs) |*x| x.* = try team(threads, Ctx, ctx, work, n.*);
     return report.median(&xs);
@@ -521,6 +521,10 @@ pub const Check = struct {
     /// this process can carry after-effects of its own GPU work (on Iris Xe, RAM latency
     /// 116 -> 150-290 ns after the gpu part while a new process reads 116).
     fresh: std.ArrayList(Marks) = .empty,
+    /// The first checkpoint where this process's markers disagreed with the fresh process's
+    /// and a second reading showed the disagreement did not last (see `reconcile`): something
+    /// else ran on the machine during the checkpoint. Flags the run.
+    transient: ?struct { point: u32, move: f64 } = null,
 
     /// RAM ring: host.bigAllocBytes (1 GiB with 16 GB of RAM or more), far past the L3 (96 MiB
     /// on the Ryzen the 1 GiB was chosen on: the 256 MiB chase row was too noisy as a marker,
@@ -550,12 +554,17 @@ pub const Check = struct {
 
     /// Take the markers at checkpoint `point` and write them as `cpu,check,<marker>,<point>`.
     pub fn take(self: *Check, gpa: std.mem.Allocator, out: *std.Io.Writer, point: u32) !void {
+        try self.marks.append(gpa, try self.read(out, point, "check"));
+    }
+
+    /// Measure the markers once and write them as `cpu,<probe>,<marker>,<point>`.
+    fn read(self: *Check, out: *std.Io.Writer, point: u32, probe: []const u8) !Marks {
         const x: f64 = @floatFromInt(point);
         var n: u64 = 1024;
         var ctx: ChaseCtx = .{ .ring = self.l1, .start = &self.l1_at };
         var ns = try measure(1, ChaseCtx, &ctx, chaseWork, &n, self.quick);
         const l1_ns = ns / @as(f64, @floatFromInt(n));
-        try report.write(out, .{ .device = "cpu", .probe = "check", .variant = "l1-latency", .x = x, .value = l1_ns, .unit = "ns", .ns = ns });
+        try report.write(out, .{ .device = "cpu", .probe = probe, .variant = "l1-latency", .x = x, .value = l1_ns, .unit = "ns", .ns = ns });
 
         // RAM twice. The ring sits idle between checkpoints, and Windows may trim its pages
         // from the working set meanwhile (during the gpu part it did); touching them again
@@ -566,13 +575,13 @@ pub const Check = struct {
         n = 1024;
         ns = try measure(1, ChaseCtx, &ctx, chaseWork, &n, self.quick);
         const faults1 = host.pageFaults();
-        try report.write(out, .{ .device = "cpu", .probe = "check", .variant = "ram-latency-first", .x = x, .value = ns / @as(f64, @floatFromInt(n)), .unit = "ns", .ns = ns });
+        try report.write(out, .{ .device = "cpu", .probe = probe, .variant = "ram-latency-first", .x = x, .value = ns / @as(f64, @floatFromInt(n)), .unit = "ns", .ns = ns });
         if (faults0 != null and faults1 != null)
-            try report.write(out, .{ .device = "cpu", .probe = "check", .variant = "ram-first-faults", .x = x, .value = @floatFromInt(faults1.? -| faults0.?), .unit = "faults", .ns = 0 });
+            try report.write(out, .{ .device = "cpu", .probe = probe, .variant = "ram-first-faults", .x = x, .value = @floatFromInt(faults1.? -| faults0.?), .unit = "faults", .ns = 0 });
         n = 1024;
         ns = try measure(1, ChaseCtx, &ctx, chaseWork, &n, self.quick);
         const ram_ns = ns / @as(f64, @floatFromInt(n));
-        try report.write(out, .{ .device = "cpu", .probe = "check", .variant = "ram-latency", .x = x, .value = ram_ns, .unit = "ns", .ns = ns });
+        try report.write(out, .{ .device = "cpu", .probe = probe, .variant = "ram-latency", .x = x, .value = ram_ns, .unit = "ns", .ns = ns });
 
         const threads = @max(1, cores());
         const alu: AluCtx = .{ .f = aluFn(16, 16) };
@@ -580,14 +589,34 @@ pub const Check = struct {
         ns = try measure(threads, AluCtx, &alu, aluWork, &n, self.quick);
         const flops = 2.0 * 16.0 * 16.0 * @as(f64, @floatFromInt(n)) * @as(f64, @floatFromInt(threads));
         const tflops = flops / ns / 1e3;
-        try report.write(out, .{ .device = "cpu", .probe = "check", .variant = "fma-per-core", .x = x, .value = tflops, .unit = "TFLOP/s", .ns = ns });
+        try report.write(out, .{ .device = "cpu", .probe = probe, .variant = "fma-per-core", .x = x, .value = tflops, .unit = "TFLOP/s", .ns = ns });
 
         // The clock with one core busy, beside the markers: a marker that moved with the clock
         // is the boost, not the code. Not a marker itself (it does not set `disturbed`).
         if (try clockGhz(1, self.quick)) |ghz|
-            try report.write(out, .{ .device = "cpu", .probe = "check", .variant = "clock", .x = x, .value = ghz, .unit = "GHz", .ns = 0 });
+            try report.write(out, .{ .device = "cpu", .probe = probe, .variant = "clock", .x = x, .value = ghz, .unit = "GHz", .ns = 0 });
 
-        try self.marks.append(gpa, .{ .l1_ns = l1_ns, .ram_ns = ram_ns, .fma_tflops = tflops });
+        return .{ .l1_ns = l1_ns, .ram_ns = ram_ns, .fma_tflops = tflops };
+    }
+
+    /// After the fresh process's markers for checkpoint `point` arrive: if this process's own
+    /// markers disagree with them, read our markers once more (`cpu,check-retake` rows).
+    /// The fresh markers are taken just after ours, so a disagreement has two causes:
+    ///   - a lasting after-effect of this run's own work (GPU work on Iris Xe): the retake
+    ///     still disagrees. Allowed: `finish` reports it as a note.
+    ///   - something else ran on the machine during our reading and had stopped by the fresh
+    ///     one: the retake agrees with the fresh markers. Flags the run (`transient`).
+    /// At checkpoint 0 no work has run yet, so there can be no after-effect: any disagreement
+    /// there flags the run. (2026-12-08: a build ran beside a map run; checkpoint 0 read RAM
+    /// latency 152 ns vs 120 ns fresh, and the run had been passed as clean.)
+    fn reconcile(self: *Check, out: *std.Io.Writer, point: u32) !void {
+        const own = self.marks.items[self.fresh.items.len - 1]; // the same checkpoint as the fresh set
+        const fresh = self.fresh.items[self.fresh.items.len - 1];
+        const gap = worstMove(&.{ own, fresh });
+        if (gap <= disturbed_tolerance) return;
+        const again = try self.read(out, point, "check-retake");
+        if (classify(point, worstMove(&.{ again, fresh })) == .transient and self.transient == null)
+            self.transient = .{ .point = point, .move = gap };
     }
 
     /// Read the marker rows a fresh process wrote with `take` (its stdout) and write them again
@@ -619,6 +648,7 @@ pub const Check = struct {
         if (mk.l1_ns <= 0 or mk.ram_ns <= 0 or mk.fma_tflops <= 0) return false;
         for (rows[0..n]) |r| try report.write(out, r);
         try self.fresh.append(gpa, mk);
+        if (self.marks.items.len >= self.fresh.items.len) try self.reconcile(out, point);
         return true;
     }
 
@@ -633,17 +663,30 @@ pub const Check = struct {
         const own = worstMove(self.marks.items);
         const have_fresh = self.fresh.items.len >= 2 and self.fresh.items.len == self.marks.items.len;
         const worst = if (have_fresh) worstMove(self.fresh.items) else own;
-        const disturbed = worst > disturbed_tolerance;
+        const disturbed = worst > disturbed_tolerance or self.transient != null;
         try report.write(out, .{ .device = "cpu", .probe = "check", .variant = "worst-move", .x = 0, .value = worst, .unit = "fraction", .ns = 0 });
         if (have_fresh)
             try report.write(out, .{ .device = "cpu", .probe = "check", .variant = "worst-move-in-process", .x = 0, .value = own, .unit = "fraction", .ns = 0 });
+        if (self.transient) |t|
+            try report.write(out, .{ .device = "cpu", .probe = "check", .variant = "transient", .x = @floatFromInt(t.point), .value = t.move, .unit = "fraction", .ns = 0 });
         try report.write(out, .{ .device = "cpu", .probe = "check", .variant = "disturbed", .x = 0, .value = if (disturbed) 1 else 0, .unit = "flag", .ns = 0 });
-        if (disturbed) report.note("WARNING: this run looks disturbed: a marker moved {d:.0}% between checkpoints (tolerance {d:.0}%){s}; the machine ran at a different speed (other work, or power management: see the system,setting rows)\n", .{ worst * 100, disturbed_tolerance * 100, if (have_fresh) " in a fresh process" else "" });
+        if (self.transient) |t| report.note("WARNING: this run looks disturbed: at checkpoint {d} this process's markers were {d:.0}% off a fresh process's, and {s}; something else ran on the machine around then\n", .{
+            t.point, t.move * 100, if (t.point == 0) "no work had run yet (no after-effect is possible)" else "a second reading agreed with the fresh one (the difference did not last)",
+        }) else if (disturbed) report.note("WARNING: this run looks disturbed: a marker moved {d:.0}% between checkpoints (tolerance {d:.0}%){s}; the machine ran at a different speed (other work, or power management: see the system,setting rows)\n", .{ worst * 100, disturbed_tolerance * 100, if (have_fresh) " in a fresh process" else "" });
         if (have_fresh and !disturbed and own > disturbed_tolerance)
             report.note("note: this process's markers moved {d:.0}% while a fresh process held within {d:.0}%: an after-effect of this run's own work (see cpu,check vs cpu,check-fresh rows), not a disturbance\n", .{ own * 100, worst * 100 });
         return disturbed;
     }
 };
+
+pub const Disagreement = enum { after_effect, transient };
+
+/// What a gap between this process's markers and a fresh process's means (see
+/// `Check.reconcile`); `retake_gap` is how far our second reading is from the fresh one.
+pub fn classify(point: u32, retake_gap: f64) Disagreement {
+    if (point == 0) return .transient; // nothing has run: no after-effect is possible
+    return if (retake_gap <= disturbed_tolerance) .transient else .after_effect;
+}
 
 /// The largest relative move of any marker between its best and worst checkpoint
 /// (worst / best - 1); 0 with fewer than two checkpoints.
@@ -793,6 +836,37 @@ test "cpu check: takes markers at each checkpoint and writes the flag rows" {
         try std.testing.expect(std.mem.find(u8, text, want) != null);
     }
     try std.testing.expect(std.mem.find(u8, text, flag_row) != null);
+}
+
+test "cpu check: a disagreement that a retake does not repeat, or one at checkpoint 0, is a disturbance" {
+    try std.testing.expectEqual(Disagreement.transient, classify(0, 5.0)); // nothing had run yet
+    try std.testing.expectEqual(Disagreement.transient, classify(2, 0.02)); // retake agrees: it passed
+    try std.testing.expectEqual(Disagreement.after_effect, classify(2, 1.4)); // retake still off: it lasts
+
+    // The 2026-12-08 case: checkpoint 0 read RAM 152 ns in-process, 120 ns in the fresh process.
+    report.progress = false;
+    const gpa = std.testing.allocator;
+    var check = try Check.init(gpa, true);
+    defer check.deinit(gpa);
+    var buf: [8192]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try check.marks.append(gpa, .{ .l1_ns = 1.22, .ram_ns = 152, .fma_tflops = 0.46 });
+    const child = "cpu,check,l1-latency,0,0,1.2200,ns,0.0010,,,,,,,,\r\n" ++
+        "cpu,check,ram-latency,0,0,120.0000,ns,0.1200,,,,,,,,\r\n" ++
+        "cpu,check,fma-per-core,0,0,0.4850,TFLOP/s,0.5000,,,,,,,,\r\n";
+    try std.testing.expect(try check.addFresh(gpa, &w, 0, child));
+    try std.testing.expect(check.transient != null);
+    try check.marks.append(gpa, .{ .l1_ns = 1.22, .ram_ns = 119, .fma_tflops = 0.48 });
+    try std.testing.expect(try check.addFresh(gpa, &w, 1, child));
+    // The fresh markers held, yet the run is flagged, with a row saying where.
+    try std.testing.expect(try check.finish(&w));
+    const text = w.buffered();
+    inline for (.{ "cpu,check-retake,ram-latency,0,", "cpu,check,transient,0,", "cpu,check,disturbed,0,0,1.0000," }) |want| {
+        if (std.mem.find(u8, text, want) == null) {
+            std.debug.print("missing {s} in:\n{s}\n", .{ want, text });
+            return error.TestExpectedEqual;
+        }
+    }
 }
 
 test "cpu check: fresh-process markers decide the flag; in-process moves are after-effects" {

@@ -13,6 +13,7 @@
 const std = @import("std");
 /// The suite's shared core: the machine's settings and the verdict on them.
 const sysinfo = @import("core").sysinfo;
+const report = @import("core").report;
 
 // ---------------------------------------------------------------- counters we sample
 const Counter = struct { name: []const u8, id: u16, interval: u64, label: []const u8 };
@@ -96,6 +97,10 @@ const STARTUPINFOW = extern struct {
 const PROCESS_INFORMATION = extern struct { hProcess: HANDLE, hThread: HANDLE, dwProcessId: u32, dwThreadId: u32 };
 
 extern "kernel32" fn CreateProcessW(app: ?[*:0]const u16, cmd: [*:0]u16, pa: ?*anyopaque, ta: ?*anyopaque, inherit: BOOL, flags: u32, env: ?*anyopaque, cwd: ?[*:0]const u16, si: *STARTUPINFOW, pi: *PROCESS_INFORMATION) callconv(W) BOOL;
+const SECURITY_ATTRIBUTES = extern struct { nLength: u32 = @sizeOf(SECURITY_ATTRIBUTES), lpSecurityDescriptor: ?*anyopaque = null, bInheritHandle: BOOL = 1 };
+extern "kernel32" fn CreatePipe(read: *HANDLE, write: *HANDLE, sa: *SECURITY_ATTRIBUTES, size: u32) callconv(W) BOOL;
+extern "kernel32" fn SetHandleInformation(h: HANDLE, mask: u32, flags: u32) callconv(W) BOOL;
+extern "kernel32" fn ReadFile(h: HANDLE, buf: [*]u8, n: u32, got: *u32, ov: ?*anyopaque) callconv(W) BOOL;
 extern "kernel32" fn WaitForSingleObject(h: HANDLE, ms: u32) callconv(W) u32;
 extern "kernel32" fn GetExitCodeProcess(h: HANDLE, code: *u32) callconv(W) BOOL;
 extern "kernel32" fn CloseHandle(h: HANDLE) callconv(W) BOOL;
@@ -375,6 +380,47 @@ fn run(a: std.mem.Allocator, cmd: []const u8, pid_out: ?*u32) !u32 {
     _ = CloseHandle(pi.hProcess);
     return code;
 }
+
+/// What a helper program (wpr) said and its full 32-bit exit code. (std.process.run keeps only
+/// 8 bits of the code on Windows, which turns wpr's 0xC5583000 into 0.)
+const Quiet = struct { code: u32, out: []const u8 };
+
+/// Run `cmd` with stdout and stderr captured instead of printed, so the caller decides what
+/// the user sees: nothing when wpr answers as expected, wpr's own words when it does not.
+fn runQuiet(a: std.mem.Allocator, cmd: []const u8) !Quiet {
+    var sa: SECURITY_ATTRIBUTES = .{};
+    var pipe_rd: HANDLE = null;
+    var wr: HANDLE = null;
+    if (CreatePipe(&pipe_rd, &wr, &sa, 0) == 0) return error.PipeFailed;
+    defer _ = CloseHandle(pipe_rd);
+    _ = SetHandleInformation(pipe_rd, 1, 0); // HANDLE_FLAG_INHERIT off: only the write end goes to the child
+    var si: STARTUPINFOW = .{ .dwFlags = 0x100, .hStdOutput = wr, .hStdError = wr }; // STARTF_USESTDHANDLES
+    var pi: PROCESS_INFORMATION = undefined;
+    const c = try w16(a, cmd);
+    const started = CreateProcessW(null, c.ptr, null, null, 1, 0, null, null, &si, &pi);
+    const start_err = GetLastError();
+    _ = CloseHandle(wr); // the child holds its own copy; ReadFile ends when it exits
+    if (started == 0) {
+        std.log.err("could not start: {s} (error {d})", .{ cmd, start_err });
+        return error.SpawnFailed;
+    }
+    var out: std.ArrayList(u8) = .empty; // arena-backed
+    var buf: [4096]u8 = undefined;
+    while (true) {
+        var got: u32 = 0;
+        if (ReadFile(pipe_rd, &buf, buf.len, &got, null) == 0 or got == 0) break; // broken pipe = child exited
+        try out.appendSlice(a, buf[0..got]);
+    }
+    _ = WaitForSingleObject(pi.hProcess, 0xFFFFFFFF);
+    var code: u32 = 0;
+    _ = GetExitCodeProcess(pi.hProcess, &code);
+    _ = CloseHandle(pi.hThread);
+    _ = CloseHandle(pi.hProcess);
+    return .{ .code = code, .out = std.mem.trim(u8, out.items, " \t\r\n") };
+}
+
+/// wpr's exit code for "There are no trace profiles running." (checked on this machine).
+const wpr_none_running: u32 = 0xC5583000;
 
 /// "\Device\HarddiskVolume3\x" -> "C:\x", using the drive letters this machine has.
 fn win32Path(a: std.mem.Allocator, p: []const u16) ![:0]u16 {
@@ -736,6 +782,13 @@ fn printRow(out: *std.Io.Writer, name: []const u8, c: Counts, total_cycles: f64)
 }
 
 // ---------------------------------------------------------------- main
+const usage =
+    \\usage: zstrata-cpu-counters [-o trace.etl] [-n top] [--label text] [--no-history] [--lbr] [--addr2line go|"cmd {exe}"] -- program args...
+    \\       zstrata-cpu-counters history [filter] [-n N]
+    \\Needs an elevated shell and the hypervisor off. See modules/cpu-counters/README.md.
+    \\
+;
+
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const a = init.arena.allocator();
@@ -771,10 +824,18 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, s, "--addr2line") and i + 1 < args.len) {
             i += 1;
             addr2line = if (std.mem.eql(u8, args[i], "go")) "go tool addr2line \"{exe}\"" else args[i];
+        } else if (std.mem.eql(u8, s, "-h") or std.mem.eql(u8, s, "--help")) {
+            report.note("{s}", .{usage});
+            return;
+        } else if (s.len > 1 and s[0] == '-') {
+            // Checked before recording: an unknown option must not start a trace and then
+            // fail to launch "-x" as a program.
+            std.log.err("unknown option {s} (put the program after --)\n{s}", .{ s, usage });
+            return error.Usage;
         } else break;
     }
     if (i >= args.len) {
-        std.log.err("usage: zstrata-cpu-counters [-o trace.etl] [-n top] [--label text] [--no-history] [--lbr] [--addr2line go|\"cmd {{exe}}\"] -- program args...\n       zstrata-cpu-counters history [filter] [-n N]", .{});
+        std.log.err("no program given\n{s}", .{usage});
         return error.Usage;
     }
 
@@ -795,9 +856,20 @@ pub fn main(init: std.process.Init) !void {
     // 1. record
     const wprp = try std.mem.concat(a, u8, &.{ etl, ".wprp" });
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = wprp, .data = if (lbr) profile_lbr else profile_xml });
-    _ = run(a, "wpr.exe -cancel", null) catch |e| std.log.debug("wpr -cancel: {t}", .{e}); // nothing to cancel is fine
-    if (try run(a, try std.mem.concat(a, u8, &.{ "wpr.exe -start \"", wprp, "\" -filemode" }), null) != 0)
-        return error.WprStartFailed; // needs an elevated shell
+    // Only one kernel trace can record at a time, so a trace left running (a run that crashed,
+    // or another tool) would make -start fail. Cancel it, and say so: that trace was not ours.
+    const cancel = try runQuiet(a, "wpr.exe -cancel");
+    if (cancel.code == 0) {
+        report.note("note: a trace was already recording (a crashed run or another tool); it was cancelled\n", .{});
+    } else if (cancel.code != wpr_none_running) {
+        std.log.err("wpr -cancel failed (0x{X}): {s}", .{ cancel.code, cancel.out });
+        return error.WprCancelFailed;
+    }
+    const start = try runQuiet(a, try std.mem.concat(a, u8, &.{ "wpr.exe -start \"", wprp, "\" -filemode" }));
+    if (start.code != 0) {
+        std.log.err("wpr -start failed (0x{X}): {s}\n(needs an elevated shell and the hypervisor off)", .{ start.code, start.out });
+        return error.WprStartFailed;
+    }
     var t0: i64 = 0;
     var t1: i64 = 0;
     var freq: i64 = 1;
@@ -806,8 +878,11 @@ pub fn main(init: std.process.Init) !void {
     var root: u32 = 0;
     const code = run(a, cmd.items, &root);
     _ = QueryPerformanceCounter(&t1);
-    if (try run(a, try std.mem.concat(a, u8, &.{ "wpr.exe -stop \"", etl, "\"" }), null) != 0)
+    const stop = try runQuiet(a, try std.mem.concat(a, u8, &.{ "wpr.exe -stop \"", etl, "\"" }));
+    if (stop.code != 0) {
+        std.log.err("wpr -stop failed (0x{X}): {s}", .{ stop.code, stop.out });
         return error.WprStopFailed;
+    }
     const exit_code = try code;
 
     // 2. read the trace

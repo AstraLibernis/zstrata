@@ -1,0 +1,49 @@
+# Hypotheses register: the suite measuring itself
+
+Since its modules were combined (2026-12-08), zstrata is tested the lab way: every module reads
+the known loads (`zstrata-calib`), then the modules measure each other, and every
+disagreement becomes a hypothesis with a prediction and a test. Refuted ideas stay: they are
+results too. Same layout as the etiquette lab's register.
+
+Verdicts: **SUPPORTED**, **REFUTED**, **MIXED**, **INCONCLUSIVE**, **OPEN** (not tested yet).
+Machine: Surface Pro 7+ (i5-1135G7, 4 cores / 8 threads, 8 MiB L3, 8 GB), on AC, Best
+performance, hypervisor off; the conditions line of every run said so. Raw data:
+`docs/data/rundown/` (not committed).
+
+## Run-down 2026-12-08: every module against its known loads
+
+| module | check | result | verdict |
+|---|---|---|---|
+| build | clean build of the root package; tests | 13/13 steps; 27/27 tests (after the fixes below) | pass |
+| gpu | build, tests, survey | 22/22 steps, 12/12 tests; Iris Xe survey as before | pass |
+| runtimer | calib spin1 / spin8 / hold1g | 1.00 cores 3.02 s / 7.87 cores 23.6 s 3830 MHz / 1028 MB 263,551 faults | pass (= its table) |
+| cpu-counters | calib spin1 / l3 / ram / hold1g | 4.18 GHz / L3 hit 99.8% / 3.53 GHz, hit 21% / 1.04 GB from RAM | pass (= its table) |
+| fit | quick check x12 | L2 1280 KiB in 10 of 12; **L3 4870, 5792 or 6888 KiB** | see H1 |
+| fit.dll | from Python by full path | same answers as the CLI (512 and 2048 partitions; bad access -1) | pass |
+| map | full CPU run | 29 s, 193 rows; clean by its own check | see H3, H4 |
+
+### Faults found by the run-down, and fixed
+
+| id | fault | cause | fix |
+|---|---|---|---|
+| R1 | cpu-counters printed `Error code: 0xc5583000` on every run | it cancels any leftover trace before recording; with none running, wpr answers 0xC5583000 ("no trace profiles running"). The answer was ignored, so a real failure would have been hidden too | wpr's output is captured; 0xC5583000 stays silent, a cancelled stray trace is reported, anything else is an error with wpr's own message. Tested all three cases |
+| R2 | `cpu-counters --help` started a trace, then tried to run "--help" | unknown options were taken as the program | `-h/--help` prints usage; an unknown option is refused before recording |
+| R3 | `fit` CLI ignored FIT_CACHE, FIT_STRATA, FIT_REPROBE (only fit.dll read them) | the CLI used the default path only | the CLI reads the same environment as the DLL. (Before the fix, 12 test checks overwrote the machine's saved check) |
+| R4 | Python could not load fit.dll by name | (1) processes started before fitlib/bin went on PATH keep the old PATH; (2) Python 3.8+ never searches PATH for DLLs | documented in fitlib/README with the fix (full path or `os.add_dll_directory`) |
+| R5 | runtimer could not start a program given by a relative path | (open) | OPEN |
+| R6 | map's check passed a disturbed run as clean (see H3) | the rule "in-process moved, fresh held = after-effect" also matches a disturbance that ended between the two readings | a retake decides; checkpoint 0 can never be an after-effect. Tested on a real 1 s disturbance |
+
+## Hypotheses
+
+| id | hypothesis (prediction) | test | result | verdict |
+|---|---|---|---|---|
+| H1 | fit's L3 edge flickers because the latency curve past 4 MiB rises slowly, so +-3% noise moves the 1.5x crossing by one grid step | 12 quick checks; read fit's edge rule | edges 4870/5792/6888 KiB are neighbouring grid steps; the curve crosses 1.5x x L3 base (17.4 ns) between 5.8 and 6.9 MiB | SUPPORTED (cause found in H2) |
+| H2 | the spread between runs in the L3-to-RAM band comes from **physical page placement**: L3 is indexed by physical address, so each new buffer's random pages collide differently | 8 buffers kept alive (each its own pages), each timed 5x, at 6 MiB and at 3 MiB | 6 MiB: each buffer has its own level (buffer 4: 14.4-15.0 ns every time; buffer 5: 19.7-22.1), 37% apart; 3 MiB: buffers within 4%. Brief spikes (other work) add up to 46% within some buffers | SUPPORTED: one run of map or fit measures one random placement and reports it as *the* answer |
+| H3 | map's 28% in-process RAM drift (152 vs 120 ns) was an after-effect of its own work | when it happened; the same run without runtimer; 5+5 start-only marker runs | it was at checkpoint 0, before any work; runs without other activity moved 0.2-0.4%; runtimer itself moves nothing (117-119 ns either way). Cause: a build run beside the measurement (our own protocol slip) | REFUTED: it was a disturbance, and map's check passed it (fixed, R6) |
+| H4 | the 6 MiB chase point read high in the full run (28.9 vs 17-22 ns alone) because of the check's buffer or the ALU probe before it | full / no-check / alu+chase, 2 runs each; under runtimer at 100 and 1000 ms vs bare, 3 each | every variant 15-23 ns; nothing systematic | REFUTED: same disturbance as H3, inside the band H2 makes noisy |
+| H5 | map's 19 s of kernel time (40% of its CPU) is page faults from fresh buffers | each probe alone under runtimer | alu: 5.1 s kernel with only 12.6k faults; stream 10.2 s; the probes with most faults (alloc 1.3 M) have little | REFUTED: not page faults |
+| H6 | that kernel time is real | cpu-counters on the same execution (cpu-counters -> runtimer -> map alu) | runtimer 4.9 s kernel (42%); cpu-counters 3.1% of cycles. Totals agree (11.6 vs 11.8 core-seconds): only the split differs. cpu-counters does see real kernel work (hold1g: 43%) | REFUTED: the instruments disagree on identical work |
+| H7 | runtimer's kernel time is an accounting artifact of **short-lived threads** (map's `team()` starts new threads for every 25 ms timing) | known loads, 3 s of pure user arithmetic: one thread / a new thread per 25 ms / the same pinned; both instruments, 2 runs each | runtimer: 0-15 ms kernel for one thread, **1.0-1.2 s for the churning ones**; cpu-counters 4-5% for all three (mostly runtimer's own .NET start-up) | SUPPORTED: about 9 ms of phantom kernel time per thread |
+| H8 | the phantom time is Windows' tick accounting: each thread's last partial 15.6 ms tick is booked as kernel, so (a) about the same per thread whatever its life, (b) ~15x less with 1 ms ticks | churn with threads living 5 / 25 / 100 ms; 5 and 25 ms again with `timeBeginPeriod(1)`; runtimer, 2 runs each | per thread 2.8 / 9.9 / 15.6 ms (55% / 40% / 16% of its life); 1 ms ticks: no change | REFUTED as stated |
+| H9 | (from H8's data) about the first 15.6 ms of every new thread is booked as kernel time, or all of its life if shorter | the three thread lives above fit it (2.8 of 5 ms, 9.9 of 25, 15.6 of 100) | fits; the Windows mechanism is not visible from user mode | SUPPORTED as a rule of thumb: **runtimer's user/kernel split is wrong for programs whose threads live under ~100 ms; the total CPU is right.** Use cpu-counters' kernel share for the split |
+| H10 | a persistent thread team in map (threads made once, reused for every timing) would make map's run much faster | cpu-counters on map's alu probe | real overhead about 3% (kernel 1.7%, thread start-up 1.3%); the "40% kernel" was H9's phantom | CLOSED: not worth the rewrite; the expected gain was an instrument artifact |

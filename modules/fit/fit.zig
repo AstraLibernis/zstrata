@@ -299,8 +299,10 @@ pub fn plan(c: Caches, entries: u64, entry_bytes: u64, access: Access, threads: 
     return p;
 }
 
-/// Where `machine` saves the quick check: %LOCALAPPDATA%/fit/caches.txt (null if unset).
+/// Where `machine` saves the quick check: `FIT_CACHE`, else %LOCALAPPDATA%/fit/caches.txt
+/// (null if neither is set). The same rule as fit.dll.
 pub fn defaultCachePath(gpa: std.mem.Allocator, environ: std.process.Environ) ?[]u8 {
+    if (environ.getAlloc(gpa, "FIT_CACHE")) |p| return p else |_| {}
     const base = environ.getAlloc(gpa, "LOCALAPPDATA") catch return null;
     defer gpa.free(base);
     return std.Io.Dir.path.join(gpa, &.{ base, "fit", "caches.txt" }) catch null;
@@ -324,6 +326,10 @@ pub fn main(init: std.process.Init) !void {
             args = args[2..];
         } else return error.UnknownOption;
     }
+    // The environment, as fit.dll reads it; options on the command line win.
+    const environ = init.minimal.environ;
+    if (strata == null) strata = environ.getAlloc(a, "FIT_STRATA") catch null;
+    if (environ.getAlloc(a, "FIT_REPROBE")) |v| reprobe = reprobe or std.mem.eql(u8, v, "1") else |_| {}
     const os = caches();
     try out.print("OS reports:  L1d {d} KiB, L2 {d} KiB, L3 {d} KiB, line {d} B{s}\n", .{
         os.l1d >> 10, os.l2 >> 10, os.l3 >> 10, os.line, if (os.from_os) "" else " (defaults: query failed)",

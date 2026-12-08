@@ -12,6 +12,12 @@ anything that can load a DLL plans its partitions with the same code Zig imports
   a build. It exists only on the `windows` branch.
 - Go loads it with `syscall.LoadDLL` (no cgo), Rust with `LoadLibraryA`/`GetProcAddress`;
   examples are in the etiquette archive (`go/exp04-fit/fit.go`, `rust/exp02-fit/main.rs`).
+- **"fit.dll not found", two causes (both seen 2026-12-08):**
+  1. A program started before `fitlib/bin` went on the PATH keeps its old PATH (Windows
+     hands each process a copy at start). Fix: open a new shell, or log in again.
+  2. Python 3.8 and later never search PATH for DLLs, by design. Load it by full path,
+     `ctypes.WinDLL("C:/.../fitlib/bin/fit.dll")`, or call
+     `os.add_dll_directory("C:/.../fitlib/bin")` first, then `ctypes.WinDLL("fit.dll")`.
 - Environment: `FIT_STRATA` (a zstrata CSV), `FIT_CACHE` (where the quick check is saved,
   default %LOCALAPPDATA%/fit/caches.txt), `FIT_REPROBE=1` (measure again).
 
