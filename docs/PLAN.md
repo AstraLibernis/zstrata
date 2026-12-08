@@ -284,6 +284,61 @@ data that a program or a model can read, not only averages or a CSV to eyeball. 
 **Stopping point:** stairs reads as five flats in 3 of 3 runs. Not chased now: curves on a real
 workload (etiquette's queries), and the same features for cpu-counters' timeline.
 
+## S14 Sharper grid, counters over time, a real workload (branch `windows`, planned 2026-12-08)
+**Owner:** close H14, give cpu-counters the same timeline features runtimer has, then read a
+real program (etiquette's Level 4 weather job) with both instruments. In that order: step 3
+uses what steps 1 and 2 build. Machine settings stay as they are; nothing runs beside a
+measurement.
+
+**Step 1: H14, map's grid (no download, ~1 short session)**
+- [ ] map's `sizes()` adds the caches' own sizes (L1d, L2, L3 from CPUID) and, inside the
+      placement band (L2/2 to L3x4), steps 2^(1/4) like fit; outside the band it keeps 1.5x/2x.
+- [ ] Test: 4 runs of `zstrata-map --only chase`, then `zstrata-fit --strata <map csv>` on each.
+      Predictions: fit-from-map gives L2 1280 and L3 5792 KiB (= the quick check) in 4 of 4;
+      chase probe <= 20 s (now 10.3 s; the band gets ~2x the points).
+- [ ] If the probe takes too long: fewer placements outside the edges, not fewer points on them.
+- [ ] Re-check map against its calibration (full run, check not disturbed).
+
+**Step 2: H18, cpu-counters over time (~1-2 sessions)**
+- [ ] cpu-counters already has every sample's timestamp (ETW `TimeStamp`, QPC ticks). Bin the
+      target's samples by time (default 10 ms: one cycles sample is 1M cycles, ~0.25 ms, so bins
+      hold ~40 samples per busy core) into: GHz x cores (cycles/s), IPC, L3 hit %, LLC
+      misses/s, branch misses per 1k instructions, kernel share.
+- [ ] Port runtimer's curve features to Zig as a shared core module (`src/curves.zig`, LGPL) so
+      cpu-counters, and later map, use one implementation: stats, high/low with times,
+      median-of-3 + Ramer-Douglas-Peucker phases, dip/spike/blip events. Unit tests on synthetic
+      steps, ramps and single-sample outliers, matching runtimer's output on the same series.
+- [ ] Emit `curves` in cpu-counters' JSON (same shape as runtimer's) and an optional timeline CSV.
+- [ ] A known shape for it: calib `phases`, 1 s each of spin1 (high IPC, ~no L3 traffic), `l3`
+      chase (low IPC, L3 hit ~100%), `ram` chase (lowest IPC, L3 hit ~20%), on one thread.
+      Prediction: IPC and L3 hit % each read as 3 flats with steps within one 10 ms bin of
+      the program's own phase changes (calib prints them); the cycles curve stays one flat at
+      the 1-core clock.
+- [ ] Cross-check with runtimer on `stairs`: cpu-counters' cycles/s divided by the clock equals
+      runtimer's cores, step by step, within 5%.
+
+**Step 3: H19, curves on a real workload (needs a download: ask first)**
+- [ ] The Level 4 input was deleted to free space. Download again: `by_year/2025.csv.gz`
+      (168 MB, unpacks to 1.3 GB on disk) and the stations/countries files (11 MB). **Ask
+      before downloading** (it slows the connection).
+- [ ] NOAA updates the 2025 file daily, so the archived referee answers will not match:
+      regenerate them with the referee's `make_expected.py`, and check one program from
+      the archive against them first.
+- [ ] Programs: the correct fast ones from the etiquette archive: Zig exp02 (0.8 s),
+      Rust tuned, Go exp03, DuckDB exp05; and Rust's first try (2.1 s) as a slow reference.
+- [ ] Each under runtimer (sampling 100 ms, then 25 ms) and cpu-counters (10 ms bins).
+      Predictions: (a) both instruments find the same phases: read (I/O, ~0.3 s floor from
+      exp03), parse on every core, merge, write, with boundaries within one runtimer sample of
+      each other; (b) at 25 ms runtimer's cores curve is mostly blips (Windows' 15.6 ms
+      accounting tick), and cpu-counters' 10 ms bins are the better instrument for runs under
+      ~1 s; (c) Zig exp02 shows no long single-core phase (its merge was fixed in exp01).
+- [ ] Write what the phases say about each program into etiquette (notebook entry; FINDINGS
+      only if repeatable), and the instruments' behaviour into this register.
+
+**Stopping point:** after step 3's runs are recorded. If step 1 or 2 fails its prediction,
+write it up and stop there instead of carrying a broken instrument into step 3. New ideas found
+on the way go into HYPOTHESES.md as OPEN.
+
 ## Later (not started)
 - Run the new rows on Linux (lds4, mem4, wait, batch, spawn-join-1mib, roundtrip splits have
   Windows numbers only)
