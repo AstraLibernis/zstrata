@@ -1,15 +1,17 @@
-#:property AssemblyName=zstrata-run
+#:property AssemblyName=zstrata-runtimer
 #:property PublishAot=false
 #:property PublishSingleFile=true
 #:property SelfContained=false
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AstraLibernis
-// jobrun: run a command inside a Windows job object and report what the OS accounted for the
+// runtimer (zstrata-runtimer, formerly jobrun): run a command inside a Windows job object and report what the OS accounted for the
 // whole process tree (children and grandchildren included): wall time, CPU time, memory, I/O,
 // page faults, plus a timeline sampled every 100 ms (CPU per logical core, CPU clock, memory,
-// GPU). Usage: jobrun <outfile-for-stdout> <workdir> <exe> [args...]      (stderr passes through)
-// Env: JOBRUN_TIMEOUT_MS (kill the tree after this long), JOBRUN_TIMELINE (write the timeline CSV here),
-//      JOBRUN_SAMPLE_MS (sampling interval, default 100).
+// GPU). Usage: zstrata-runtimer <outfile-for-stdout> <workdir> <exe> [args...]   (stderr passes through)
+// Env (names kept from jobrun): JOBRUN_TIMEOUT_MS (kill the tree after this long), JOBRUN_TIMELINE
+//      (write the timeline CSV here), JOBRUN_SAMPLE_MS (sampling interval, default 100).
+// Before the run it asks `zstrata-map settings` (next to this exe) for the machine's conditions and
+// records them; warnings (battery, power mode, hypervisor...) go to stderr.
 // Prints one JSON line to stdout. Fields:
 //   wall_ms, user_ms, kernel_ms     exact, from the job's accounting
 //   peak_job_mb                     peak committed memory of all processes at once (private bytes)
@@ -21,19 +23,23 @@
 //   mhz_avg / mhz_min               actual CPU clock (nominal x % Processor Performance): a sag means throttling
 //   ws_peak_mb                      largest sampled working set (RAM actually resident) of the tree
 //   gpu_job_max / gpu_sys_max       GPU engine use: by the job's processes / by anything (max %)
+//   conditions                      the machine's settings and warnings from zstrata-map settings (null if unavailable)
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 
-if (args.Length < 3) { Console.Error.WriteLine("usage: jobrun <stdout-file> <workdir> <exe> [args...]"); return 2; }
+if (args.Length < 3) { Console.Error.WriteLine("usage: zstrata-runtimer <stdout-file> <workdir> <exe> [args...]"); return 2; }
 string outFile = args[0], workDir = args[1];
 var cmd = new StringBuilder();
 for (int i = 2; i < args.Length; i++) { if (i > 2) cmd.Append(' '); cmd.Append(Native.Quote(args[i])); }
 long timeoutMs = long.TryParse(Environment.GetEnvironmentVariable("JOBRUN_TIMEOUT_MS"), out var tms) ? tms : 0;
 int sampleMs = int.TryParse(Environment.GetEnvironmentVariable("JOBRUN_SAMPLE_MS"), out var sms) && sms > 0 ? sms : 100;
 string? timelinePath = Environment.GetEnvironmentVariable("JOBRUN_TIMELINE");
+
+// The machine's conditions, read before the run (outside the measured window).
+string conditions = Conditions.Read();
 
 IntPtr job = Native.CreateJobObject(IntPtr.Zero, null);
 var ext = new Native.JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
@@ -86,8 +92,34 @@ Console.WriteLine("{" +
     $"\"peak_job_mb\":{F(ext.PeakJobMemoryUsed / 1048576.0)},\"peak_proc_mb\":{F(ext.PeakProcessMemoryUsed / 1048576.0)}," +
     $"\"procs\":{b.TotalProcesses},\"page_faults\":{b.TotalPageFaultCount}," +
     $"\"read_mb\":{F(acct.Io.ReadTransferCount / 1048576.0)},\"write_mb\":{F(acct.Io.WriteTransferCount / 1048576.0)}," +
-    sampler.SummaryJson() + "}");
+    sampler.SummaryJson() + ",\"conditions\":" + conditions + "}");
 return 0;
+
+/// The suite's shared verdict on the machine's settings, from zstrata-map (one implementation
+/// for every module): `zstrata-map settings` prints one JSON object.
+static class Conditions
+{
+    public static string Read()
+    {
+        string map = Path.Combine(AppContext.BaseDirectory, "zstrata-map.exe");
+        if (!File.Exists(map)) { Console.Error.WriteLine("runtimer: zstrata-map.exe not next to this exe; conditions not recorded"); return "null"; }
+        try
+        {
+            var psi = new ProcessStartInfo(map, "settings") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+            using var p = Process.Start(psi)!;
+            var outTask = p.StandardOutput.ReadToEndAsync();
+            var errTask = p.StandardError.ReadToEndAsync();
+            if (!p.WaitForExit(10000)) { p.Kill(); return "null"; }
+            string line = outTask.Result.Trim();
+            _ = errTask.Result;
+            using var doc = System.Text.Json.JsonDocument.Parse(line); // only well-formed JSON goes into our line
+            if (doc.RootElement.TryGetProperty("warnings", out var w))
+                foreach (var m in w.EnumerateArray()) Console.Error.WriteLine("runtimer: WARNING " + m.GetString());
+            return line;
+        }
+        catch (Exception e) { Console.Error.WriteLine("runtimer: conditions not recorded (" + e.Message + ")"); return "null"; }
+    }
+}
 
 /// Samples the job and the machine: job CPU (exact, from accounting), per-core busy %, CPU clock,
 /// the job's memory, GPU engine use. Uses PDH (Windows performance counters) and the job's process list.

@@ -240,12 +240,15 @@ the same on both. Tools may be in any language (C, C# where they reach the OS be
       etiquette experiments). Checked: plans and DLL answers identical to the old copies.
 - [x] cpu-counters (`zstrata-cpu-counters`, formerly pmc; history in %LOCALAPPDATA%/zstrata) and calib (`zstrata-calib`).
       Checked against the recorded calibration: 4.19 GHz spin, L3 hit 99.9%, 1.03 GB hold.
-- [x] run (`zstrata-run`, jobrun, C#, `dotnet publish`). Checked: 1.00 / 7.79 cores, 3830 MHz,
+- [x] runtimer (`zstrata-runtimer`, formerly jobrun, C#, `dotnet publish`). Checked: 1.00 / 7.79 cores, 3830 MHz,
       1028 MB and 263,551 faults for the 1 GiB hold.
 - [ ] `linux` branch: the same split without the Windows-only modules; cross-compiles here,
       to be run and checked on the Linux machine.
 - [ ] fit's quick check to use the map's chase probe (one method for cache edges).
-- [ ] Every module records the machine's settings (sysinfo) and the check markers with its runs.
+- [x] cpu-counters and runtimer record the machine's conditions with every run and warn about known
+      skews (battery, power mode, hypervisor); `zstrata-map settings` serves them as JSON to
+      non-Zig modules; history marks `~` when conditions changed. (Check markers: not per run,
+      a marker set costs seconds.)
 
 ## Later (not started)
 - Run the new rows on Linux (lds4, mem4, wait, batch, spawn-join-1mib, roundtrip splits have

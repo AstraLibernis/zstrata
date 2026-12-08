@@ -663,6 +663,81 @@ pub fn settings(io: std.Io, buf: *[16]Setting) []Setting {
     return buf[0..n];
 }
 
+/// The settings that decide whether two runs are comparable (battery level and the timer are
+/// left out: they drift without changing the machine's speed class).
+const deciding = [_][]const u8{ "hypervisor", "on-ac", "battery-saver", "power-mode", "processor-min", "processor-max", "boost-mode", "energy-preference", "memory-integrity", "turbo", "governor-performance", "huge-pages" };
+
+fn find(s: []const Setting, name: []const u8) ?f64 {
+    for (s) |x| if (std.mem.eql(u8, x.name, name)) return x.value;
+    return null;
+}
+
+/// True when every deciding setting that both runs recorded has the same value. Runs that
+/// recorded nothing (older history) count as the same: unknown is not evidence of a change.
+pub fn sameConditions(a: []const Setting, b: []const Setting) bool {
+    for (deciding) |name| {
+        const x = find(a, name) orelse continue;
+        const y = find(b, name) orelse continue;
+        if (x != y) return false;
+    }
+    return true;
+}
+
+/// Conditions known to move measurements on this kind of machine, as one line each (measured:
+/// the Surface's power-mode slider moved RAM latency 132 -> 180-300 ns and one core 4.1 -> 2.8
+/// GHz; a hypervisor blocks the CPU's counters). Empty when the run's conditions are clean.
+pub fn warnings(s: []const Setting, buf: *[6][]const u8) []const []const u8 {
+    var n: usize = 0;
+    if (find(s, "on-ac")) |v| if (v == 0) {
+        buf[n] = "on battery: clocks and latency are lower and less steady; plug in";
+        n += 1;
+    };
+    if (find(s, "battery-saver")) |v| if (v == 1) {
+        buf[n] = "battery saver is on";
+        n += 1;
+    };
+    if (find(s, "power-mode")) |v| if (v >= 0 and v < 3) {
+        buf[n] = "power mode is not Best performance (on Balanced, RAM latency read 180-300 ns instead of 132)";
+        n += 1;
+    };
+    if (find(s, "processor-max")) |v| if (v < 100) {
+        buf[n] = "the power plan caps the processor below 100%";
+        n += 1;
+    };
+    if (find(s, "hypervisor")) |v| if (v == 1) {
+        buf[n] = "a hypervisor is running: the CPU's own counters may be blocked or virtualised";
+        n += 1;
+    };
+    if (find(s, "governor-performance")) |v| if (v == 0) {
+        buf[n] = "the cpufreq governor is not 'performance'";
+        n += 1;
+    };
+    return buf[0..n];
+}
+
+/// One JSON object of the settings, `{"on-ac":1,...,"warnings":["..."]}`, for modules written
+/// in other languages (`zstrata-map settings`).
+pub fn writeJson(s: []const Setting, w: *std.Io.Writer) !void {
+    try w.writeAll("{");
+    for (s, 0..) |x, i| try w.print("{s}\"{s}\":{d}", .{ if (i > 0) "," else "", x.name, x.value });
+    var wb: [6][]const u8 = undefined;
+    try w.print("{s}\"warnings\":[", .{if (s.len > 0) "," else ""});
+    for (warnings(s, &wb), 0..) |m, i| try w.print("{s}\"{s}\"", .{ if (i > 0) "," else "", m });
+    try w.writeAll("]}\n");
+}
+
+test "conditions: same, changed, unknown; warnings for battery and balanced" {
+    const best = [_]Setting{ .{ .name = "on-ac", .value = 1, .unit = "flag" }, .{ .name = "power-mode", .value = 3, .unit = "" }, .{ .name = "battery", .value = 80, .unit = "%" } };
+    const drained = [_]Setting{ .{ .name = "on-ac", .value = 1, .unit = "flag" }, .{ .name = "power-mode", .value = 3, .unit = "" }, .{ .name = "battery", .value = 40, .unit = "%" } };
+    const balanced = [_]Setting{ .{ .name = "on-ac", .value = 0, .unit = "flag" }, .{ .name = "power-mode", .value = 1, .unit = "" } };
+    try std.testing.expect(sameConditions(&best, &drained)); // battery level does not decide
+    try std.testing.expect(!sameConditions(&best, &balanced));
+    try std.testing.expect(sameConditions(&best, &.{})); // unknown is not a change
+    var wb: [6][]const u8 = undefined;
+    try std.testing.expectEqual(@as(usize, 0), warnings(&best, &wb).len);
+    try std.testing.expectEqual(@as(usize, 2), warnings(&balanced, &wb).len);
+}
+
 test "smbios walker reads strings and stops at the end marker" {
     // Type 0 (BIOS): length 0x12, vendor = string 1, version = string 2, date = string 3.
     var t: [64]u8 = @splat(0);

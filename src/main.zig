@@ -19,7 +19,7 @@ const host = @import("cpu/host.zig");
 const survey = @import("survey.zig");
 const sysinfo = @import("sysinfo.zig");
 
-const usage = "usage: zstrata-map [cpu] [--only a,b] [--no-check] [--no-throttle] | survey";
+const usage = "usage: zstrata-map [cpu] [--only a,b] [--no-check] [--no-throttle] | survey | settings";
 
 /// Take the checkpoint markers again in a fresh process (`--marks`) and add them to `c` as
 /// `cpu,check-fresh` rows. If that process cannot run, the run keeps its in-process markers.
@@ -47,6 +47,7 @@ pub fn main(init: std.process.Init) !void {
     var no_check = false;
     var no_throttle = false;
     var do_survey = false;
+    var do_settings = false;
     var marks_only = false;
     var i: usize = 1;
     while (i < argv.len) : (i += 1) {
@@ -63,6 +64,8 @@ pub fn main(init: std.process.Init) !void {
             no_throttle = true;
         } else if (std.mem.eql(u8, a, "survey")) {
             do_survey = true;
+        } else if (std.mem.eql(u8, a, "settings")) {
+            do_settings = true;
         } else if (std.mem.eql(u8, a, "--marks")) {
             marks_only = true; // internal: the fresh-process half of the disturbance check
         } else if (std.mem.eql(u8, a, "cpu") or std.mem.eql(u8, a, "all")) {
@@ -78,6 +81,14 @@ pub fn main(init: std.process.Init) !void {
     var buf: [4096]u8 = undefined;
     var stdout = std.Io.File.stdout().writerStreaming(io, &buf);
     const out = &stdout.interface;
+
+    // `settings`: the machine's conditions as one JSON line, for modules in other languages
+    // (zstrata-runtimer records it with every run). Measures nothing.
+    if (do_settings) {
+        var set_buf: [16]sysinfo.Setting = undefined;
+        try sysinfo.writeJson(sysinfo.settings(io, &set_buf), out);
+        return out.flush();
+    }
     cpu_probes.initTopology(io);
 
     if (do_survey) {

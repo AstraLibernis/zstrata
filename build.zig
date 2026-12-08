@@ -31,7 +31,7 @@ pub fn build(b: *std.Build) void {
 
     // The shared core for modules in other build packages (gpu/): report, host, sysinfo, the
     // CPU probes and the disturbance check.
-    _ = b.addModule("core", .{
+    const core = b.addModule("core", .{
         .root_source_file = b.path("src/core.zig"),
         .target = target,
         .optimize = optimize,
@@ -78,6 +78,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("modules/cpu-counters/main.zig"),
         .target = target,
         .optimize = optimize,
+        .imports = &.{.{ .name = "core", .module = core }},
     }), test_step);
 
     // ---- calib: known loads (spin, hold, L3 and RAM chases) that every instrument must read
@@ -88,14 +89,14 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     }), test_step);
 
-    // ---- run: a whole process tree in a Windows job object (time, CPU, memory, I/O, page
+    // ---- runtimer (formerly jobrun): a whole process tree in a Windows job object (time, CPU, memory, I/O, page
     // faults, a 100 ms timeline of cores, clock, memory and GPU). C#, because .NET reaches the
     // Windows performance counters (PDH) most directly; built by `dotnet publish` into one exe.
     const publish = b.addSystemCommand(&.{ "dotnet", "publish", "-c", "Release", "--nologo", "-v", "quiet" });
-    publish.addFileArg(b.path("modules/run/jobrun.cs"));
-    const run_out = publish.addPrefixedOutputDirectoryArg("--output=", "run");
+    publish.addFileArg(b.path("modules/runtimer/runtimer.cs"));
+    const run_out = publish.addPrefixedOutputDirectoryArg("--output=", "runtimer");
     const install_run = b.addInstallDirectory(.{ .source_dir = run_out, .install_dir = .bin, .install_subdir = "" });
-    b.step("run", "Build zstrata-run: a process tree's time, memory, cores and clock (needs dotnet)").dependOn(&install_run.step);
+    b.step("runtimer", "Build zstrata-runtimer: a process tree's time, memory, cores and clock (needs dotnet)").dependOn(&install_run.step);
 
     // ThreadSanitizer over the map's threaded tests (names start with "cpu"). Needs LLVM,
     // libc and an explicit linux-gnu target, so it only runs on a Linux host.

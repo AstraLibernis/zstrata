@@ -45,7 +45,7 @@ A run with no window is put on EcoQoS by Windows when on battery, which holds th
 1 GHz. `--no-throttle` opts the process out (`cpu,setting,no-throttle` row). [MEASURED, S8.]
 
 ```sh
-zig build run -Doptimize=ReleaseFast -- all --no-throttle
+zig build run-map -Doptimize=ReleaseFast -- cpu --no-throttle
 ```
 
 ### 4. GPU driver: Intel's 101.7095 (owner's choice, 2026-12-05)

@@ -2,7 +2,7 @@
 
 What to do in the other projects to stay fast on this machine (Ryzen 7 9800X3D, RX 9070 XT), on
 Linux (RADV) and Windows 11 (AMD driver). Every rule has a measurement behind it in this repo;
-the probe that measures it is named so it can be re-run (`zig build run -Doptimize=ReleaseFast
+the probe that measures it is named so it can be re-run (`zig build run-map -Doptimize=ReleaseFast
 -- <part> --only <probe>`). Applying a rule to another project happens when that project is
 being worked on, one at a time.
 

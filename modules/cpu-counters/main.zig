@@ -11,6 +11,8 @@
 //! processes. Needs an elevated shell and the hypervisor off (VBS blocks the counters).
 //! Each sample stands for `interval` events, so total = samples x interval.
 const std = @import("std");
+/// The suite's shared core: the machine's settings and the verdict on them.
+const sysinfo = @import("core").sysinfo;
 
 // ---------------------------------------------------------------- counters we sample
 const Counter = struct { name: []const u8, id: u16, interval: u64, label: []const u8 };
@@ -434,6 +436,7 @@ const Rec = struct {
     top: []const TopFn = &.{},
     hot: []const HotBlock = &.{}, // --lbr: the hottest straight-line blocks
     cpu: []const u8 = "",
+    conditions: []const sysinfo.Setting = &.{}, // power line, power mode, hypervisor...: empty in older lines
     pmc: u32 = 2, // history format version (field name kept so older lines still read)
 };
 
@@ -503,10 +506,15 @@ fn showHistory(io: std.Io, a: std.mem.Allocator, environ: std.process.Environ, a
     try out.print("{s}: {d} run(s){s}{s}\n\n", .{ path, recs.items.len, if (filter.len > 0) " matching " else "", filter });
     try out.print("when (UTC)        wall s  Gcycles   IPC   GHz  L3hit  GB RAM  others  program  [label]\n", .{});
     const from = recs.items.len -| last;
-    for (recs.items[from..]) |r| {
+    for (recs.items[from..], from..) |r, ri| {
+        // Conditions changed since the previous run of this program and label?
+        const changed = for (0..ri) |back| {
+            const q = recs.items[ri - 1 - back];
+            if (std.mem.eql(u8, q.exe, r.exe) and std.mem.eql(u8, q.label, r.label)) break !sysinfo.sameConditions(q.conditions, r.conditions);
+        } else false;
         try out.print("{s} {d:7.3} {d:8.2} {d:5.2} {d:5.2} ", .{ r.time[0..@min(16, r.time.len)], r.wall_s, r.gcycles, r.ipc, r.ghz });
         if (r.l3_hit_pct >= 0) try out.print("{d:5.0}%", .{r.l3_hit_pct}) else try out.print("     -", .{});
-        try out.print(" {d:7.2} {d:6.0}%{s} {s}", .{ r.gb_ram, r.others_pct, if (r.others_pct > 20) "!" else " ", r.exe });
+        try out.print(" {d:7.2} {d:6.0}%{s}{s} {s}", .{ r.gb_ram, r.others_pct, if (r.others_pct > 20) "!" else " ", if (changed) "~" else " ", r.exe });
         if (r.label.len > 0) try out.print("  [{s}]", .{r.label});
         try out.print("\n", .{});
     }
@@ -536,7 +544,8 @@ fn showHistory(io: std.Io, a: std.mem.Allocator, environ: std.process.Environ, a
             s.exe, if (s.label.len > 0) " [" else "", s.label, if (s.label.len > 0) "]" else "", n, first, best, latest, vs_best,
         });
     }
-    if (recs.items.len > 0) try out.print("\n'!' = over 20% of the machine's cycles were someone else's: that run may be disturbed.\n", .{});
+    if (recs.items.len > 0) try out.print("\n'!' = over 20% of the machine's cycles were someone else's: that run may be disturbed.\n" ++
+        "'~' = the machine's conditions (power line, power mode, hypervisor...) changed since this program's previous run.\n", .{});
     try out.flush();
 }
 
@@ -779,6 +788,10 @@ pub fn main(init: std.process.Init) !void {
         if (q) try cmd.append(a, '"');
     }
 
+    // 0. the conditions: read before recording, so the reading is not in the trace
+    var set_buf: [16]sysinfo.Setting = undefined;
+    const conds = sysinfo.settings(io, &set_buf);
+
     // 1. record
     const wprp = try std.mem.concat(a, u8, &.{ etl, ".wprp" });
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = wprp, .data = if (lbr) profile_lbr else profile_xml });
@@ -912,6 +925,11 @@ pub fn main(init: std.process.Init) !void {
     const ins = est(st.target, C_INS);
     const mhz = baseMhz();
     try out.print("command      {s}\nexit code    {d}\nwall         {d:.3} s\nprocesses    {d}\n", .{ cmd.items, exit_code, wall, st.pids.count() });
+    try out.print("conditions  ", .{});
+    for (conds) |c| try out.print(" {s}={d}", .{ c.name, c.value });
+    try out.print("\n", .{});
+    var warn_buf: [6][]const u8 = undefined;
+    for (sysinfo.warnings(conds, &warn_buf)) |m| try out.print("WARNING      {s}\n", .{m});
     for (counters, 0..) |c, k| try out.print("{s:<13}{d:8.3} G   ({d} samples x {d}; whole machine {d:.3} G)\n", .{ c.label, est(st.target, k) / 1e9, st.target[k], c.interval, est(st.system, k) / 1e9 });
     const ghz: ?f64 = if (st.target[C_REF] >= 20 and mhz > 0) cyc / est(st.target, C_REF) * @as(f64, @floatFromInt(mhz)) / 1000 else null;
     if (cyc > 0 and ins > 0) {
@@ -1007,6 +1025,7 @@ pub fn main(init: std.process.Init) !void {
             .top = tops.items,
             .hot = hot.items,
             .cpu = cpuName(a),
+            .conditions = conds,
         };
         const hp = try historyPath(io, a, init.minimal.environ);
         appendHistory(io, a, hp, r) catch |e| std.log.warn("history not written to {s}: {t}", .{ hp, e });
