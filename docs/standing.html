@@ -82,6 +82,9 @@ details summary { cursor: pointer; color: var(--text-secondary); font-size: 13px
 .chip.OPEN, .chip.CLOSED { background: var(--wash); color: var(--text-primary); border: 1px solid var(--border); }
 .rules { margin: 8px 0 0; padding-left: 20px; }
 .rules li { margin: 4px 0; }
+section.poc { border: 2px solid var(--s-rt25); }
+.flag { display: inline-block; font-size: 12px; font-weight: 600; color: var(--text-primary); background: var(--wash); border: 1px solid var(--s-rt25); border-radius: 10px; padding: 1px 9px; margin-bottom: 6px; }
+code { font-size: 12.5px; }
 .toggle { float: right; font: inherit; font-size: 12px; background: var(--wash); color: var(--text-primary); border: 1px solid var(--border); border-radius: 6px; padding: 3px 9px; cursor: pointer; }
 </style>
 </head>
@@ -93,11 +96,39 @@ details summary { cursor: pointer; color: var(--text-secondary); font-size: 13px
 <p class="sub">8 December 2026 · Surface Pro 7+ (i5-1135G7: 4 cores / 8 threads, 8 MiB L3, 8 GB), on AC, best performance</p>
 
 <div class="kpis">
-  <div class="kpi"><div class="l">Runs checked by the referee</div><div class="v">70 / 70</div><div class="d">correct answers in every H19 run</div></div>
-  <div class="kpi"><div class="l">Hypotheses tested</div><div class="v">20 of 23</div><div class="d">9 supported · 7 refuted · 3 mixed · 1 closed</div></div>
+  <div class="kpi"><div class="l">Runs checked by the referee</div><div class="v">85 / 85</div><div class="d">correct answers in every H19 and H24 run</div></div>
+  <div class="kpi"><div class="l">Hypotheses tested</div><div class="v">21 of 24</div><div class="d">10 supported · 7 refuted · 3 mixed · 1 closed</div></div>
   <div class="kpi"><div class="l">Still open</div><div class="v">3</div><div class="d">H20, H21, H23</div></div>
-  <div class="kpi"><div class="l">Faults found and fixed</div><div class="v">8</div><div class="d">R1–R8; R8 found today</div></div>
+  <div class="kpi"><div class="l">Faults found and fixed</div><div class="v">10</div><div class="d">R1–R10; R9, R10 found in H24</div></div>
 </div>
+
+<section class="poc">
+  <span class="flag">Proof of concept · H24 confirmed</span>
+  <h2>Exact CPU use per sample, from outside the program, with no admin rights</h2>
+  <p class="sub" style="margin:0">Windows books a program's CPU time in 15.6 ms ticks, so a tool that samples faster than that sees whole ticks land or not land: one busy thread reads 0.5, then 1.5, then 1.0. But Windows also counts every process's CPU <em>cycles</em> (<code>QueryProcessCycleTime</code>, open to any user). runtimer now reads both. Cycles give the true number in every 25 ms sample, and over a whole run they add up to the same CPU time Windows books.</p>
+  <div class="kpis" style="margin-top:14px">
+    <div class="kpi"><div class="l">One busy thread, per 25 ms sample</div><div class="v">1.00 ± 0.00</div><div class="d">was 0.99 ± 0.14 (single samples 0–1.5)</div></div>
+    <div class="kpi"><div class="l">Impossible readings (&gt; 8 cores)</div><div class="v">0</div><div class="d">was 3–51 per run on every multi-thread run</div></div>
+    <div class="kpi"><div class="l">Run totals vs Windows' own</div><div class="v">within 2%</div><div class="d">−0.8% to +2.0% over 21 runs</div></div>
+    <div class="kpi"><div class="l">Closer to the hardware counters</div><div class="v">5 of 5</div><div class="d">programs, 6–36% less error</div></div>
+  </div>
+  <div class="panel-title"><span>A known load: 1, 4, 8, 2, then 0 threads, 0.75 s each (calib <code>stairs</code>, runtimer at 25 ms)</span><small>same run, both readings</small></div>
+  <div class="legend">
+    <span><i class="sw" style="background:var(--text-secondary);height:2px"></i>threads actually running (the truth)</span>
+    <span><i class="sw" style="background:var(--s-rt100)"></i>before: from CPU time (15.6 ms ticks)</span>
+    <span><i class="sw" style="background:var(--s-rt25)"></i>now: from CPU cycles</span>
+  </div>
+  <div id="h24stairs"></div>
+  <p class="note">The green line sits on the truth. At 8 threads it dips to 7.2–7.9: the program really gets less than all 8 cores while Windows runs anything else, and both readings agree on that average (7.79 vs 7.78).</p>
+  <div class="panel-title"><span>On real programs: distance from cpu-counters' 10 ms hardware bins</span><small>RMS in cores, lower = closer; median over runs</small></div>
+  <div class="legend">
+    <span><i class="sw dot" style="background:var(--s-rt100)"></i>before (ticks)</span>
+    <span><i class="sw dot" style="background:var(--s-rt25)"></i>now (cycles)</span>
+  </div>
+  <div id="h24rms"></div>
+  <details><summary>Table view</summary><div id="h24rms-table"></div></details>
+  <p class="note">The hardware counters (cpu-counters) need admin rights and a kernel trace. runtimer now comes closer to them on every program with neither. DuckDB stays far from both because it changes speed every few milliseconds and these are separate runs. All 15 program runs gave correct answers.</p>
+</section>
 
 <section>
   <h2>What we are measuring</h2>
@@ -175,7 +206,8 @@ details summary { cursor: pointer; color: var(--text-secondary); font-size: 13px
 <section>
   <h2>What this means in practice</h2>
   <ul class="rules">
-    <li><b>For runs under ~2 s, read phases from cpu-counters' 10 ms bins.</b> runtimer at 100 ms misses anything shorter than ~200 ms, and at 25 ms it is mostly accounting noise (H19).</li>
+    <li><b>For runs under ~2 s, read phases from cpu-counters' 10 ms bins.</b> runtimer at 100 ms misses anything shorter than ~200 ms (H19).</li>
+    <li><b>For runtimer's cores, read <code>cores_cycles</code></b> (timeline column <code>job_cores_cyc</code>): exact at any sampling rate. The old <code>cores</code> curve jumps by 15.6 ms ticks (H24).</li>
     <li><b>runtimer's total CPU is right; its user/kernel split is not</b> for short-lived threads. Use cpu-counters' kernel share (H9).</li>
     <li><b>A latency reading near a cache edge measures one random page placement.</b> Take the median of several buffers, as fit and map now do (H2, H11, H13).</li>
     <li><b>Use runtimer's <code>mhz_busy_avg</code></b> for the clock a job ran at, not <code>mhz_avg</code> (H15).</li>
@@ -355,6 +387,76 @@ function niceStep(max) { const r = max / 6; const p = Math.pow(10, Math.floor(Ma
   hit.addEventListener("mouseleave", hideTip);
 })();
 
+// ---------- H24: ticks vs cycles ----------
+const H24 = {
+  // calib stairs, runtimer at 25 ms, run 1 of 3: [t_ms, cores from CPU time (ticks), cores from cycles]
+  stairs: [[26,0.6,0.8],[58,0.98,1.0],[90,0.98,1.0],[106,0.98,1.0],[137,1.01,1.0],[153,0.98,1.0],[185,0.98,1.0],[217,0.98,1.0],[233,0.98,1.0],[264,1.51,1.0],[280,0.98,1.0],[312,0.98,1.0],[344,0.98,1.0],[359,1.04,0.99],[391,0.98,1.0],[407,0.98,1.0],[439,0.98,1.0],[470,1.01,1.0],[486,0.98,1.0],[518,0.98,1.0],[534,0.98,1.0],[566,0.98,1.0],[598,0.98,1.0],[613,1.04,1.0],[645,0.98,1.0],[661,0.98,1.0],[693,0.98,1.0],[725,0.98,1.0],[740,1.04,1.0],[772,2.44,2.38],[788,3.91,3.98],[819,4.03,4.01],[850,4.03,4.0],[866,3.91,3.98],[898,3.91,4.01],[913,4.17,4.0],[944,4.03,3.98],[975,4.03,4.0],[991,3.91,3.99],[1023,3.91,3.99],[1038,4.17,4.03],[1070,3.91,4.0],[1102,3.91,4.0],[1118,3.91,4.0],[1149,4.03,3.98],[1165,3.91,4.02],[1196,4.03,4.0],[1228,3.91,4.0],[1244,3.91,4.0],[1275,4.03,4.0],[1291,3.91,3.99],[1323,3.91,3.99],[1354,4.03,3.99],[1370,3.91,4.02],[1400,4.17,4.0],[1431,4.03,4.0],[1447,3.91,4.0],[1478,4.03,4.0],[1494,3.91,3.96],[1526,5.86,6.1],[1557,7.06,7.19],[1572,8.33,7.94],[1604,7.81,7.94],[1620,7.81,7.86],[1651,8.06,7.97],[1683,7.81,7.79],[1698,8.33,7.95],[1730,7.81,7.7],[1746,7.81,7.65],[1777,8.06,7.91],[1809,7.81,7.97],[1824,8.33,7.94],[1855,7.56,7.52],[1886,7.56,7.33],[1902,7.81,7.55],[1933,7.06,7.33],[1949,7.81,7.27],[1980,7.56,7.79],[2012,7.81,7.86],[2027,8.33,7.82],[2058,8.06,7.87],[2090,7.81,7.8],[2105,8.33,7.78],[2137,7.81,7.62],[2152,8.33,7.73],[2183,7.56,7.72],[2214,7.56,7.02],[2230,6.84,7.09],[2262,6.84,6.91],[2278,0.98,1.99],[2309,2.02,1.96],[2340,2.02,1.85],[2356,1.95,2.0],[2388,1.95,2.0],[2404,1.95,1.99],[2436,1.46,2.0],[2468,1.95,2.0],[2483,3.13,2.0],[2516,2.37,2.0],[2532,1.95,2.0],[2563,2.02,1.99],[2595,1.95,2.0],[2611,1.95,1.99],[2641,2.08,2.0],[2657,1.95,2.0],[2689,1.95,1.99],[2721,1.95,2.0],[2737,1.95,1.99],[2768,2.02,2.0],[2799,2.02,1.99],[2815,1.95,2.01],[2847,1.95,1.99],[2863,1.95,2.0],[2894,2.02,2.0],[2926,1.95,1.99],[2942,1.95,1.98],[2973,2.02,2.0],[2989,1.95,2.0],[3021,0.98,1.18],[3053,0.0,0.0],[3069,0.0,0.0],[3101,0.0,0.0],[3117,0.0,0.0],[3149,0.0,0.0],[3181,0.0,0.0],[3197,0.0,0.0],[3228,0.0,0.0],[3244,0.0,0.0],[3276,0.0,0.0],[3308,0.0,0.0],[3324,0.0,0.0],[3356,0.0,0.0],[3373,0.0,0.0],[3405,0.0,0.0],[3437,0.0,0.0],[3452,0.0,0.0],[3484,0.0,0.0],[3500,0.0,0.0],[3533,0.0,0.0],[3564,0.0,0.0],[3580,0.0,0.0],[3612,0.0,0.0],[3628,0.0,0.0],[3660,0.0,0.0],[3692,0.0,0.0],[3708,0.0,0.0],[3740,0.0,0.0],[3756,0.0,0.0]],
+  // commanded threads: [from_ms, threads]; edges read from this run (each step 750 ms)
+  truth: [[0, 1], [775, 4], [1525, 8], [2275, 2], [3025, 0], [3770, 0]],
+  // median RMS (cores) against cpu-counters' 10 ms bins from the H19 runs
+  rms: [["Zig exp02", 1.32, 1.02], ["Go exp03", 0.72, 0.55], ["Rust tuned", 0.66, 0.42], ["Rust first try", 0.89, 0.61], ["DuckDB exp05", 2.75, 2.58]],
+};
+(function () {
+  const host = document.getElementById("h24stairs");
+  const W = 1000, H = 250, L = 34, R = 70, T = 12, B = 24, tmax = 3780;
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "calib stairs: cores from ticks vs cores from cycles against the commanded threads" }, host);
+  const x = t => L + (W - L - R) * t / tmax, y = v => T + (H - T - B) * (1 - v / 9);
+  for (const v of [0, 2, 4, 6, 8]) {
+    el("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: v === 0 ? "var(--axis)" : "var(--grid)" }, svg);
+    txt(svg, L - 6, y(v) + 4, v, { "text-anchor": "end" });
+  }
+  txt(svg, W - R + 6, y(8) + 4, "all 8 cores");
+  for (let t = 0; t <= 3500; t += 500) txt(svg, x(t), H - 6, t / 1000 + " s", { "text-anchor": "middle" });
+  const tr = H24.truth, pts = [];
+  for (let i = 0; i < tr.length - 1; i++) pts.push(`${x(tr[i][0])},${y(tr[i][1])}`, `${x(tr[i + 1][0])},${y(tr[i][1])}`);
+  el("polyline", { points: pts.join(" "), fill: "none", stroke: "var(--text-secondary)", "stroke-width": 2, "stroke-dasharray": "5 4" }, svg);
+  const S = H24.stairs;
+  el("polyline", { points: S.map(([t, a]) => `${x(t)},${y(a)}`).join(" "), fill: "none", stroke: "var(--s-rt100)", "stroke-width": 2, "stroke-linejoin": "round" }, svg);
+  el("polyline", { points: S.map(([t, , c]) => `${x(t)},${y(c)}`).join(" "), fill: "none", stroke: "var(--s-rt25)", "stroke-width": 2, "stroke-linejoin": "round" }, svg);
+  // call out the ticks' worst misreads
+  for (const [t, a, , lab, dy] of [[264, 1.51, 0, "1.51 (1 thread)", -10], [1572, 8.33, 0, "8.33: more than the machine has", -10], [2483, 3.13, 0, "3.13 (2 threads)", -10]]) {
+    el("circle", { cx: x(t), cy: y(a), r: 4, fill: "var(--s-rt100)", stroke: "var(--surface-1)", "stroke-width": 2 }, svg);
+    txt(svg, x(t) + 6, y(a) + dy, lab, { class: "t1" });
+  }
+  const truthAt = t => { let v = 0; for (const [f, n] of tr) if (t >= f) v = n; return v; };
+  const cross = el("line", { y1: T, y2: H - B, stroke: "var(--axis)", visibility: "hidden" }, svg);
+  const hit = el("rect", { x: L, y: 0, width: W - L - R, height: H, fill: "transparent" }, svg);
+  hit.addEventListener("mousemove", ev => {
+    const r = svg.getBoundingClientRect(); const tm = ((ev.clientX - r.left) / r.width * W - L) / (W - L - R) * tmax;
+    const s = S.reduce((a, b) => (Math.abs(b[0] - tm) < Math.abs(a[0] - tm) ? b : a));
+    cross.setAttribute("x1", x(s[0])); cross.setAttribute("x2", x(s[0])); cross.setAttribute("visibility", "visible");
+    showTip(ev, `<b>${s[0]} ms</b> · ${truthAt(s[0])} threads running<br>before (ticks): <b>${s[1].toFixed(2)}</b> cores<br>now (cycles): <b>${s[2].toFixed(2)}</b> cores`);
+  });
+  hit.addEventListener("mouseleave", () => { hideTip(); cross.setAttribute("visibility", "hidden"); });
+})();
+(function () {
+  const host = document.getElementById("h24rms");
+  const rows = H24.rms, W = 1000, RH = 32, L = 130, R = 60, T = 6;
+  const H = T + rows.length * RH + 24, max = 3;
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "RMS distance from cpu-counters, ticks vs cycles, per program" }, host);
+  const x = v => L + (W - L - R) * v / max;
+  for (let v = 0; v <= max; v += 0.5) {
+    el("line", { x1: x(v), x2: x(v), y1: T, y2: H - 22, stroke: v === 0 ? "var(--axis)" : "var(--grid)" }, svg);
+    txt(svg, x(v), H - 6, v.toFixed(1), { "text-anchor": "middle" });
+  }
+  const tbl = ["<table><tr><th>program</th><th class=n>before (ticks)</th><th class=n>now (cycles)</th><th class=n>less error</th></tr>"];
+  rows.forEach(([name, a, c], i) => {
+    const yy = T + i * RH + RH / 2, gain = Math.round(100 * (a - c) / a);
+    txt(svg, L - 10, yy + 4, name, { "text-anchor": "end", class: "t1" });
+    el("line", { x1: x(c), x2: x(a), y1: yy, y2: yy, stroke: "var(--axis)", "stroke-width": 2 }, svg);
+    for (const [v, col, lab] of [[a, "var(--s-rt100)", "before (ticks)"], [c, "var(--s-rt25)", "now (cycles)"]]) {
+      el("circle", { cx: x(v), cy: yy, r: 6, fill: col, stroke: "var(--surface-1)", "stroke-width": 2 }, svg);
+      const h = el("circle", { cx: x(v), cy: yy, r: 12, fill: "transparent" }, svg);
+      h.addEventListener("mousemove", ev => showTip(ev, `<b>${name}</b> · ${lab}<br>RMS from cpu-counters: <b>${v.toFixed(2)}</b> cores`));
+      h.addEventListener("mouseleave", hideTip);
+    }
+    txt(svg, x(a) + 12, yy + 4, `−${gain}%`);
+    tbl.push(`<tr><td>${name}</td><td class=n>${a.toFixed(2)}</td><td class=n>${c.toFixed(2)}</td><td class=n>${gain}%</td></tr>`);
+  });
+  tbl.push("</table>");
+  document.getElementById("h24rms-table").innerHTML = tbl.join("");
+})();
+
 // ---------- register ----------
 (function () {
   const H = [
@@ -381,6 +483,7 @@ function niceStep(max) { const r = max / 6; const p = Math.pow(10, Math.floor(Ma
     ["H21", "The clock slides down during RAM-bound work", "OPEN"],
     ["H22", "Long runs read as one flat; fixed: now read as 12 levels", "REFUTED"],
     ["H23", "A minute of full load lowers the clock for what runs next", "OPEN"],
+    ["H24", "runtimer's cores from CPU cycles are exact per sample, no admin", "SUPPORTED"],
   ];
   const icon = { SUPPORTED: "✓", MIXED: "◐", REFUTED: "✕", OPEN: "○", CLOSED: "○" };
   document.getElementById("reg").innerHTML = H.map(([id, q, v]) =>
