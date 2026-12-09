@@ -42,7 +42,7 @@ cause in our code first (measurements.md, "Windows gaps: ours or the OS?").
 **Owner:** experiment with the ways to keep things fast and document them for the other
 projects. New rows: hybrid fence wait, CPU cost of each wait, batching dispatches, vec4 loads
 from shared memory (`lds4`) and from buffers (`mem4`), spawn with a 1 MiB stack. Results and
-how to apply them: `docs/speed-playbook.md`.
+how to apply them: the speed playbook (provenance lab).
 
 ## S8 Survey, then choose; Intel Xe (branch windows-iris-xe, 2026-12-04)
 **Owner:** apply the survey principle: no vendor assumed. `zstrata survey` lists every CPU and
@@ -112,15 +112,15 @@ What is still open or missing from S8, in order. Each item names how it is check
    minimal shader that shows it on its own, and a report to Intel with it. zstrata already
    picks width 16 here and flags it with the `gpu,mlp-wrong` row; keep that row until a
    driver fixes it.
-4. **Tablet settings page** — first version done: [`surface-settings.md`](surface-settings.md);
-   grows with item 5. `docs/speed-playbook.md` covers code rules for the
-   AMD desktop only. Write `docs/surface-settings.md`: the settings that change measurements
+4. **Tablet settings page** — first version done: surface-settings.md (provenance lab);
+   grows with item 5. the speed playbook (provenance lab) covers code rules for the
+   AMD desktop only. Write surface-settings.md (provenance lab): the settings that change measurements
    on this machine, each with the command to set it, the command to undo it and the run that
    measured it. Known so far: power-mode slider on best performance
    (`powercfg /overlaysetactive ded574b5-45a0-4f42-8737-46345c09c238`, undo with the
    all-zero GUID); AC over battery; `--no-throttle` on battery; Surface driver 101.7085 over
    Intel's generic 101.7095. No overclocking or undervolting.
-5. **Settings, narrow test (2026-12-05).** Done for five, results in `surface-settings.md`:
+5. **Settings, narrow test (2026-12-05).** Done for five, results in surface-settings.md (provenance lab):
    the Intel graphics power plan on Maximum Performance removes a 2-speed GPU state (small and
    medium dispatches 1.2-2.5x faster and steady, 12 of 12 runs); processor min 100%, energy
    preference 0, PCIe ASPM off and Game Mode off changed nothing; core parking is already off
@@ -218,7 +218,7 @@ measuring (only the `--marks` child); CPU probes calibrate and take a median of 
 
 ### Running it: the checklist (until step 4 does it automatically)
 - Charger in; power-mode slider and Intel graphics plan as recorded in
-  `surface-settings.md`.
+  surface-settings.md (provenance lab).
 - Stop our own tools first: `zcanon daemon stop <zstrata>` (it exits by itself after 2 idle
   minutes, but a Zig edit restarts it); no `zig build` running; Claude makes no tool calls
   during a run (wait on the background job).
@@ -255,7 +255,7 @@ the same on both. Tools may be in any language (C, C# where they reach the OS be
 ## S12 The suite tests itself (branch `windows`, 2026-12-08)
 **Owner:** with the modules combined, the suite is checked the lab way: each module against
 its known loads, then the modules measuring each other; every disagreement becomes a
-hypothesis in [`HYPOTHESES.md`](HYPOTHESES.md). Machine settings stay as they are (no large
+hypothesis in the provenance lab (was docs/HYPOTHESES.md). Machine settings stay as they are (no large
 pages, no policy changes for the sake of a probe).
 
 - [x] Run-down of every module against calib; faults R1-R6 fixed; H1-H12 tested
@@ -265,11 +265,11 @@ pages, no policy changes for the sake of a probe).
       edge read from map's CSV equals its own quick check; chase probe <= ~15 s.
 - [x] Final run-down (all match their calibration tables): every module against calib again, and one full map run (with its
       check), to show none of the fixes moved a calibrated reading.
-- [x] Close: a summary at the top of HYPOTHESES.md, commit, push.
+- [x] Close: a summary at the top of HYPOTHESES.md (now in the provenance lab), commit, push.
 
 **Stopping point:** after the final run-down. New faults found in it (errors, wrong output)
 get fixed or written up before stopping; new *hypotheses* found in it are written into
-HYPOTHESES.md as OPEN, with a prediction, and left for a later session, not chased now.
+the provenance lab as OPEN, with a prediction, and left for a later session, not chased now.
 
 ## S13 runtimer's timeline as data (branch `windows`, 2026-12-08)
 **Owner:** runtimer's JSON line should carry the shape of a run (highs, lows, steps, dips) as
@@ -345,7 +345,7 @@ sources, and their disagreement is what found H9); the GPU's chase measures othe
       breakpoints), not one flat.
 - [x] H24 CONFIRMED: runtimer's cores from CPU cycles (`cores_cycles`) are exact per sample
       with no admin; R9 and R10 fixed on the way. Script `lab/weather/exp/h24.ps1`, 21 runs.
-- [x] `docs/standing.html`: the one-page status ("where we stand"), with H24 as the proof of
+- [x] standing.html (provenance lab): the one-page status ("where we stand"), with H24 as the proof of
       concept.
 
 **S14 closed 2026-12-08; focus shifts after this point.** Left OPEN for later: H20 (map vs fit
@@ -354,7 +354,7 @@ minute of full load).
 
 **Stopping point:** after step 3's runs are recorded. If step 1 or 2 fails its prediction,
 write it up and stop there instead of carrying a broken instrument into step 3. New ideas found
-on the way go into HYPOTHESES.md as OPEN.
+on the way go into the provenance lab as OPEN.
 
 ## Later (not started)
 - Run the new rows on Linux (lds4, mem4, wait, batch, spawn-join-1mib, roundtrip splits have
@@ -364,7 +364,7 @@ on the way go into HYPOTHESES.md as OPEN.
 - Apply the guide to real code: M9's training kernel (register spill), zarbor (which parts, if
   any, belong on the GPU)
 - Repeat on another day (4 same-day runs agree: docs/measurements.md, Repeatability)
-- New experiments (speed and accuracy, hardware-specific): [`experiments.md`](experiments.md).
+- New experiments (speed and accuracy, hardware-specific): experiments-not-yet-run.md (provenance lab).
   Stopping point 2026-11-08 night: C1, C2, C3 and A1 done (09a927f, 0bbacce). Next: B1 + D1
   together (MLP layers on the matrix units, with their error against an fp64 reference). Open
   question from C2: why the launch phase is bimodal (~2x) between runs.

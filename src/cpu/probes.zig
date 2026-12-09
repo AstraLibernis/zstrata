@@ -294,7 +294,7 @@ const MapTimer = struct {
 /// its own physical pages) and the median is the `latency` row, with `latency-min` and
 /// `latency-max` beside it. L2 and L3 are indexed by physical address, so which pages a buffer
 /// gets decides how its lines collide: at 6 MiB on the Surface, single buffers read 15-29 ns
-/// across runs (docs/HYPOTHESES.md H2, H13).
+/// across runs (provenance lab, zstrata H2, H13).
 pub fn probeChase(gpa: std.mem.Allocator, out: *std.Io.Writer, quick: bool) !void {
     const max: u64 = if (quick) 1 << 20 else 1 << 30;
     const caches = chase.sizes();

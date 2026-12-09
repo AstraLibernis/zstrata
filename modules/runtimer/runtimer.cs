@@ -15,7 +15,7 @@
 // Prints one JSON line to stdout. Fields:
 //   wall_ms, user_ms, kernel_ms     from the job's accounting (wall exact; user/kernel split: see CAUTION)
 //   peak_job_mb                     peak committed memory of all processes at once (private bytes)
-//                                   CAUTION (docs/HYPOTHESES.md H7-H9): Windows books roughly the first
+//                                   CAUTION (provenance lab, zstrata H7-H9): Windows books roughly the first
 //                                   15.6 ms of every new thread as kernel time, so for a program whose
 //                                   threads live under ~100 ms the user/kernel SPLIT is wrong (map's alu
 //                                   probe: 42% "kernel", 2-3% really); user + kernel together is right.
@@ -104,7 +104,7 @@ var acct = new Native.JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION();
 bool timedOut = false;
 long nextSample = sampleMs;
 // At full load (as many busy threads as logical cores) a normal-priority sampler waits behind
-// the job and its 100 ms samples stretch to 160-195 ms (docs/HYPOTHESES.md H17). It sleeps
+// the job and its 100 ms samples stretch to 160-195 ms (provenance lab, zstrata H17). It sleeps
 // between samples, so running above normal takes almost nothing from the job.
 Thread.CurrentThread.Priority = ThreadPriority.AboveNormal;
 while (true)

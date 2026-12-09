@@ -12,7 +12,7 @@
 //!                                            -> cpu-counters --curves: 3 flats in IPC and L3 traffic
 //!   churn   3 s busy on one core, a new thread every 25 ms (120 threads)
 //!                                            -> ~1 core, ~3 s CPU, all of it user. runtimer books
-//!                                               ~1.1 s of it as kernel (docs/HYPOTHESES.md H9);
+//!                                               ~1.1 s of it as kernel (provenance lab, zstrata H9);
 //!                                               cpu-counters' kernel share stays ~0
 //! gpu.html (open in headless Edge under zstrata-runtimer): a WebGL shader load -> GPU busy, in the job
 const std = @import("std");

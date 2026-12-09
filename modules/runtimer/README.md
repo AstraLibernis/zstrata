@@ -24,7 +24,7 @@ every timeline metric (cores, machine cores, clock, committed and resident memor
 features a program or a model can read without the CSV: start, end, mean, percentiles, the high
 and low with their times, the run cut into at most 12 phases (`flat` at a level, or a `rise` or
 `fall` between two values, with times), and events (`dip`, `spike`, one-sample `blip`). Checked
-against calib's `stairs` load (HYPOTHESES.md H16): five flats at 1, 4, 8, 2, 0 cores, each step
+against calib's `stairs` load (provenance lab, zstrata H16): five flats at 1, 4, 8, 2, 0 cores, each step
 within one 100 ms sample. `mhz_busy_avg` is the clock the job actually ran at; `mhz_avg` also
 counts idle samples (H15). The sampler runs above normal priority so it keeps its 100 ms pace
 when the job uses every core (H17).
@@ -53,7 +53,7 @@ accounting view.
 Own cost: the 100 ms sampler costs ~2% on a job using all 8 threads (measured on vs off).
 Cannot see: inside the program (use cpu-counters), anything outside the job.
 
-**Kernel time is unreliable for short-lived threads (2026-12-08, docs/HYPOTHESES.md H7-H9).**
+**Kernel time is unreliable for short-lived threads (2026-12-08, provenance lab, zstrata H7-H9).**
 Windows books roughly the first 15.6 ms of every new thread as kernel time. A load of 3 s pure
 arithmetic on a new thread every 25 ms read 1.1-1.2 s "kernel" here; cpu-counters, on the same
 run, saw 5%. zstrata-map's alu probe read 42% kernel against a real 2-3%. `user_ms + kernel_ms`

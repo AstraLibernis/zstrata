@@ -72,7 +72,7 @@ pub fn edges(pts: []const Pt, os: Caches) Caches {
         const b = at(pts, inside[k]) orelse return os;
         base[k] = pts[b].ns;
         // The last measured size still under the limit: never a size in between. Interpolating
-        // the crossing was tried (HYPOTHESES.md H12) and put L1's hard 48 KiB edge at 52 KiB,
+        // the crossing was tried (provenance lab, zstrata H12) and put L1's hard 48 KiB edge at 52 KiB,
         // past the hardware; a plan must not count on room that is not there.
         var e: ?u64 = null;
         for (pts[b..]) |p| {
@@ -135,7 +135,7 @@ const QuickTimer = struct {
 
 /// Separate buffers each point in the placement band is timed on (median taken): L2 and L3 are
 /// indexed by physical address, so how a buffer's random physical pages collide in them sets
-/// its latency near a cache's edge (zstrata docs/HYPOTHESES.md H2, H11).
+/// its latency near a cache's edge (provenance lab, zstrata H2, H11).
 pub const placements = shared.placements;
 
 /// The quick check: dependent-load latency from 16 KiB to twice L3 on the suite's grid (the

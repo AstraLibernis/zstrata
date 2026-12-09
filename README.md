@@ -80,12 +80,11 @@ the thread pool and the vector helpers.
 
 
 - Plan and progress: [`docs/PLAN.md`](docs/PLAN.md)
-- The suite measuring itself (run-down, faults found, hypotheses and verdicts): [`docs/HYPOTHESES.md`](docs/HYPOTHESES.md)
-- Numbers and what they mean: [`docs/measurements.md`](docs/measurements.md)
-- What to do in other projects to stay fast (measured, both OSes):
-  [`docs/speed-playbook.md`](docs/speed-playbook.md)
+- Lab work done with the suite (hypotheses and verdicts, findings, the speed playbook, machine
+  settings, raw runs) is kept outside this repo, in a separate lab notebook: zstrata is the
+  instrument, not the lab. Comments that cite `zstrata H<n>` refer to that notebook's records.
 - Page: `docs/page/strata.html` (rebuild: `zig build page`)
-- Run-to-run spread: `zig build spread -- docs/data/runs/run*.csv`
+- Run-to-run spread: `zig build spread -- <run CSVs>`
 
 ## Setup and machine notes (Windows)
 
@@ -200,8 +199,8 @@ performance counters.
   calibration after the move. cpu-counters and runtimer record the machine's conditions with
   every run (`zstrata-map settings`) and warn about known skews. Since then (S14): one chase
   and one curves implementation shared by every module; cpu-counters' 10 ms timeline with
-  curves; long runs read as up to 12 levels (H22); runtimer's cores from CPU cycles, exact per
-  sample without admin (H24). Status page: `docs/standing.html`.
+  curves; long runs read as up to 12 levels; runtimer's cores from CPU cycles, exact per
+  sample without admin.
 - **0.2.0** (2026-11-25): `report.progress` defaults to off in any test build; the Vulkan
   loader's notes are dropped unless `gpu.show_loader_notes` is set; the missing-validation-layer
   warning names `VK_ADD_LAYER_PATH` on Windows and `tools/env.sh` elsewhere.

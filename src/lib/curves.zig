@@ -5,7 +5,7 @@
 //! through zstrata-curves.dll, cpu-counters directly): for each metric the start, end, mean,
 //! percentiles, the high and low with their times, the run cut into at most 12 phases (flat at a
 //! level, or a rise or fall between two values) and events (dips, spikes, one-sample blips).
-//! Checked against calib's `stairs` load (docs/HYPOTHESES.md H16).
+//! Checked against calib's `stairs` load (provenance lab, zstrata H16).
 //!
 //! JSON, one object per metric:
 //!   {"unit", "n", "start", "end", "mean", "p5", "p50", "p95", "high": {"v", "t_ms"},

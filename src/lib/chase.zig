@@ -7,7 +7,7 @@
 //! What stays with each caller is how long it times a point (fit: fixed and quick; map:
 //! adaptive), passed in as `timer`.
 //!
-//! Shared here, so the tools cannot drift apart (docs/HYPOTHESES.md H14):
+//! Shared here, so the tools cannot drift apart (provenance lab, zstrata H14):
 //!   `sizes`  the cache sizes, from one source (CPUID; the OS's report only as a fallback)
 //!   `grid`   the sizes to time: the caches' own sizes, 2^(1/4) steps around the caches,
 //!            1.5x/2x elsewhere

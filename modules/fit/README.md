@@ -10,7 +10,7 @@ machine) times dependent loads around those sizes and keeps where each layer rea
 The result is saved to `%LOCALAPPDATA%/fit/caches.txt` and reused (0 ms) until the CPU reports
 different sizes. A zstrata CSV can stand in (`--strata` / `FIT_STRATA`).
 
-**Why each point past L1 is timed on 3 buffers (2026-12-08, docs/HYPOTHESES.md H1, H2, H11):**
+**Why each point past L1 is timed on 3 buffers (2026-12-08, provenance lab, zstrata H1, H2, H11):**
 L2 and L3 are indexed by physical address, so the random physical pages a buffer gets decide
 how its lines collide, and near a cache's edge that sets its latency (37% apart between
 buffers at 6 MiB here). Timed on one buffer, 12 checks put L3 at 4870, 5792 or 6888 KiB and L2
