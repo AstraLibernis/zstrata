@@ -23,7 +23,7 @@ on one OS (cpu-counters, runtimer, fitlib) lives only on that OS's branch.
 | **cpu-counters** | `zig build cpu-counters -Doptimize=ReleaseSafe` | `zstrata-cpu-counters` | the CPU's own counters (performance monitoring counters) for any command: cycles, IPC, cache misses, branch misses, per function and per line, with a history (needs an elevated shell, hypervisor off) | Zig |
 | **runtimer** | `zig build runtimer` | `zstrata-runtimer` | a whole process tree in a Windows job object: wall and CPU time, memory, I/O, page faults, a 100 ms timeline of cores (exact per sample from CPU cycles, H24), clock, memory, GPU (needs dotnet) | C# |
 | **calib** | `zig build calib` | `zstrata-calib` | known loads (busy threads, a 1 GiB hold, L3 and RAM chases) that each instrument must read correctly | Zig |
-| **fitlib** | `zig build fitlib` | `fitlib/bin/fit.dll` | fit for every other language (C ABI, `fitlib/fit.h`): a byproduct of the etiquette experiments | Zig |
+| **fitlib** | `zig build fitlib` | `fitlib/bin/fit.dll` | fit for every other language (C ABI, `fitlib/fit.h`): a byproduct of the provenance lab experiments | Zig |
 
 `zig build` builds every module of the root package (all but gpu); `zig build run-<module> --
 args` builds and runs one; `zig build test` runs the root package's tests.
@@ -171,7 +171,7 @@ The measuring programs are GPL-3.0-or-later (`COPYING`). The library files `src/
 `src/lib/`, the Vulkan layer `gpu/src/gpu.zig`, the thread pool `src/cpu/pool.zig` and the two
 files the Vulkan layer imports (`src/cpu/host.zig`, `src/report.zig`) are LGPL-3.0-or-later
 (`COPYING.LESSER`), so other libraries can build on them; each file's header says which
-applies. Of the modules moved in from the etiquette lab, fit and fitlib (linked into other
+applies. Of the modules moved in from the provenance lab (formerly etiquette), fit and fitlib (linked into other
 programs) are LGPL-3.0-or-later; cpu-counters, calib and runtimer are GPL-3.0-or-later.
 
 Why copyleft: zstrata is free for anyone to use, study, change and share, and it must stay
@@ -195,7 +195,7 @@ performance counters.
 
 - **0.3.0** (2026-12-08, branch `windows`): a measurement suite of modules. The GPU parts are
   their own build package (`gpu/`); the CPU map is `zstrata-map`; fit, fit.dll (`fitlib/`),
-  pmc (renamed cpu-counters), calib and runtimer (jobrun) moved in from the etiquette lab, each re-checked against its
+  pmc (renamed cpu-counters), calib and runtimer (jobrun) moved in from the provenance lab (formerly etiquette), each re-checked against its
   calibration after the move. cpu-counters and runtimer record the machine's conditions with
   every run (`zstrata-map settings`) and warn about known skews. Since then (S14): one chase
   and one curves implementation shared by every module; cpu-counters' 10 ms timeline with

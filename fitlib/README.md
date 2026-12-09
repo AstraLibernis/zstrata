@@ -1,6 +1,6 @@
 # fitlib: fit.dll for every language
 
-A byproduct of the etiquette experiments, kept in its own folder: the fit module
+A byproduct of the provenance lab experiments, kept in its own folder: the fit module
 (`modules/fit/fit.zig`, the only copy of the fitting code) behind a C ABI, so Go, Rust, C or
 anything that can load a DLL plans its partitions with the same code Zig imports directly.
 
@@ -11,7 +11,7 @@ anything that can load a DLL plans its partitions with the same code Zig imports
 - `bin/` is committed and on the user PATH on this machine, so programs find fit.dll without
   a build. It exists only on the `windows` branch.
 - Go loads it with `syscall.LoadDLL` (no cgo), Rust with `LoadLibraryA`/`GetProcAddress`;
-  examples are in the etiquette archive (`go/exp04-fit/fit.go`, `rust/exp02-fit/main.rs`).
+  examples are in the provenance archive (`go/exp04-fit/fit.go`, `rust/exp02-fit/main.rs`).
 - **"fit.dll not found", two causes (both seen 2026-12-08):**
   1. A program started before `fitlib/bin` went on the PATH keeps its old PATH (Windows
      hands each process a copy at start). Fix: open a new shell, or log in again.
@@ -22,6 +22,6 @@ anything that can load a DLL plans its partitions with the same code Zig imports
   default %LOCALAPPDATA%/fit/caches.txt), `FIT_REPROBE=1` (measure again).
 
 Checked after the move into zstrata (2026-12-08): `fit_caches` and four `fit_plan` calls give
-answers identical to the old etiquette fit.dll.
+answers identical to the old lab fit.dll.
 
 Licence: LGPL-3.0-or-later, so any program may link it.

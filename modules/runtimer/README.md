@@ -39,7 +39,7 @@ At 25 ms on calib `stairs` it reads 1.00 / 2.00 / 4.00 cores to +-0.02 per sampl
 to cpu-counters' 10 ms bins than `cores`. **Read `cores_cycles`;** `cores` stays as the
 accounting view.
 
-## Calibration (known loads: `zstrata-calib`; etiquette studies/measurement.md 1c)
+## Calibration (known loads: `zstrata-calib`; provenance studies/measurement.md 1c)
 
 | load | expected | recorded (2026-12-08) | after the move into zstrata |
 |---|---|---|---|

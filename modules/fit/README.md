@@ -1,6 +1,6 @@
 # fit: put each data structure in the right memory layer
 
-One fitter for every language (etiquette: studies/cache-fitting.md C6/C6b). Give it a structure (entries, bytes per entry,
+One fitter for every language (provenance: studies/cache-fitting.md C6/C6b). Give it a structure (entries, bytes per entry,
 random or in-order access, threads); it says which layer that lands in and, if random access
 lands in RAM, how many partitions bring each piece into L2.
 

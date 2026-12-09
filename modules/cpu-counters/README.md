@@ -56,7 +56,7 @@ counter above, the top 3 functions, the top 5 hot blocks with `--lbr`, and the C
 `history` lists the last runs and, per program and label, Gcycles first -> best -> latest;
 runs where over 20% of the machine's cycles were someone else's are marked `!`.
 
-## Calibration (etiquette studies/measurement.md 2a; known loads: `zstrata-calib`)
+## Calibration (provenance studies/measurement.md 2a; known loads: `zstrata-calib`)
 
 | load | expected | cpu-counters |
 |---|---|---|

@@ -237,7 +237,7 @@ the same on both. Tools may be in any language (C, C# where they reach the OS be
 - [x] `gpu/` its own build package (Vulkan, shaders, gpu/link/cross, device survey) importing
       core. Checked: device survey identical, 35/35 tests on the real GPU.
 - [x] fit (`zstrata-fit`) and `fitlib/` (fit.dll in its own folder, a byproduct of the
-      etiquette experiments). Checked: plans and DLL answers identical to the old copies.
+      provenance lab experiments). Checked: plans and DLL answers identical to the old copies.
 - [x] cpu-counters (`zstrata-cpu-counters`, formerly pmc; history in %LOCALAPPDATA%/zstrata) and calib (`zstrata-calib`).
       Checked against the recorded calibration: 4.19 GHz spin, L3 hit 99.9%, 1.03 GB hold.
 - [x] runtimer (`zstrata-runtimer`, formerly jobrun, C#, `dotnet publish`). Checked: 1.00 / 7.79 cores, 3830 MHz,
@@ -282,11 +282,11 @@ data that a program or a model can read, not only averages or a CSV to eyeball. 
 - [x] Document the fields (runtimer.cs header, runtimer and calib READMEs), commit.
 
 **Stopping point:** stairs reads as five flats in 3 of 3 runs. Not chased now: curves on a real
-workload (etiquette's queries), and the same features for cpu-counters' timeline.
+workload (the lab's queries), and the same features for cpu-counters' timeline.
 
 ## S14 One implementation per job, counters over time, a real workload (branch `windows`, planned 2026-12-08)
 **Owner:** close H14, give cpu-counters the same timeline features runtimer has, then read a
-real program (etiquette's Level 4 weather job) with both instruments. In that order: step 3
+real program (the lab's Level 4 weather job) with both instruments. In that order: step 3
 uses what steps 1 and 2 build. Machine settings stay as they are; nothing runs beside a
 measurement.
 
@@ -327,7 +327,7 @@ sources, and their disagreement is what found H9); the GPU's chase measures othe
 - [x] NOAA updates the 2025 file daily, so the archived referee answers will not match:
       regenerate them with the referee's `make_expected.py`, and check one program from
       the archive against them first. Regenerated: byte-identical to the 2026-12-07 answers.
-- [x] Programs: the correct fast ones from the etiquette archive: Zig exp02 (0.8 s),
+- [x] Programs: the correct fast ones from the provenance archive: Zig exp02 (0.8 s),
       Rust tuned, Go exp03, DuckDB exp05; and Rust's first try (2.1 s) as a slow reference.
 - [x] Each under runtimer (sampling 100 ms, then 25 ms) and cpu-counters (10 ms bins).
       3 runs each after a warm-up, every run referee-checked (70 of 70 CORRECT). Script:
@@ -337,7 +337,7 @@ sources, and their disagreement is what found H9); the GPU's chase measures othe
       each other; (b) at 25 ms runtimer's cores curve is mostly blips (Windows' 15.6 ms
       accounting tick), and cpu-counters' 10 ms bins are the better instrument for runs under
       ~1 s; (c) Zig exp02 shows no long single-core phase (its merge was fixed in exp01).
-- [x] Write what the phases say about each program into etiquette (notebook entry; FINDINGS
+- [x] Write what the phases say about each program into the provenance lab (notebook entry; FINDINGS
       only if repeatable), and the instruments' behaviour into this register.
 
 **Follow-ups from step 3 -- done 2026-12-08**

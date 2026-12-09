@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* Copyright (C) 2026 AstraLibernis */
-/* fit.dll: place a data structure in the right memory layer (etiquette studies/cache-fitting.md C6).
+/* fit.dll: place a data structure in the right memory layer (provenance studies/cache-fitting.md C6).
  * The first call works out the machine (zstrata CSV via FIT_STRATA, else the saved quick
  * check, else a new ~2 s quick check, else the OS sizes); later calls reuse it. */
 #ifndef FIT_H
