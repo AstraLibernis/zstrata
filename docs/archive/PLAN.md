@@ -1,5 +1,8 @@
 # zstrata plan
 
+> **Archived 2026-12-09.** The build log of stages S0-S14, kept as it was. Current status and
+> what is next live in the README (Status); lab results live in the provenance lab.
+
 **Owner (2026-10-15):** its own project for understanding: expand the GPU probe with RAM and CPU
 probes to see the layers, levels and proper grouping, so that slow/fast and simple/complex work
 lands in the right place (zarbor and the Vulkan network work were built without such a map).
