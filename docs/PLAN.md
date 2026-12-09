@@ -42,7 +42,7 @@ cause in our code first (measurements.md, "Windows gaps: ours or the OS?").
 **Owner:** experiment with the ways to keep things fast and document them for the other
 projects. New rows: hybrid fence wait, CPU cost of each wait, batching dispatches, vec4 loads
 from shared memory (`lds4`) and from buffers (`mem4`), spawn with a 1 MiB stack. Results and
-how to apply them: `docs/speed-playbook.md`.
+how to apply them: the speed playbook (provenance lab).
 
 ## S8 Survey, then choose; Intel Xe (branch windows-iris-xe, 2026-12-04)
 **Owner:** apply the survey principle: no vendor assumed. `zstrata survey` lists every CPU and
@@ -112,15 +112,15 @@ What is still open or missing from S8, in order. Each item names how it is check
    minimal shader that shows it on its own, and a report to Intel with it. zstrata already
    picks width 16 here and flags it with the `gpu,mlp-wrong` row; keep that row until a
    driver fixes it.
-4. **Tablet settings page** — first version done: [`surface-settings.md`](surface-settings.md);
-   grows with item 5. `docs/speed-playbook.md` covers code rules for the
-   AMD desktop only. Write `docs/surface-settings.md`: the settings that change measurements
+4. **Tablet settings page** — first version done: surface-settings.md (provenance lab);
+   grows with item 5. the speed playbook (provenance lab) covers code rules for the
+   AMD desktop only. Write surface-settings.md (provenance lab): the settings that change measurements
    on this machine, each with the command to set it, the command to undo it and the run that
    measured it. Known so far: power-mode slider on best performance
    (`powercfg /overlaysetactive ded574b5-45a0-4f42-8737-46345c09c238`, undo with the
    all-zero GUID); AC over battery; `--no-throttle` on battery; Surface driver 101.7085 over
    Intel's generic 101.7095. No overclocking or undervolting.
-5. **Settings, narrow test (2026-12-05).** Done for five, results in `surface-settings.md`:
+5. **Settings, narrow test (2026-12-05).** Done for five, results in surface-settings.md (provenance lab):
    the Intel graphics power plan on Maximum Performance removes a 2-speed GPU state (small and
    medium dispatches 1.2-2.5x faster and steady, 12 of 12 runs); processor min 100%, energy
    preference 0, PCIe ASPM off and Game Mode off changed nothing; core parking is already off
@@ -218,7 +218,7 @@ measuring (only the `--marks` child); CPU probes calibrate and take a median of 
 
 ### Running it: the checklist (until step 4 does it automatically)
 - Charger in; power-mode slider and Intel graphics plan as recorded in
-  `surface-settings.md`.
+  surface-settings.md (provenance lab).
 - Stop our own tools first: `zcanon daemon stop <zstrata>` (it exits by itself after 2 idle
   minutes, but a Zig edit restarts it); no `zig build` running; Claude makes no tool calls
   during a run (wait on the background job).
@@ -233,7 +233,7 @@ measuring (only the `--marks` child); CPU probes calibrate and take a median of 
 - Apply the guide to real code: M9's training kernel (register spill), zarbor (which parts, if
   any, belong on the GPU)
 - Repeat on another day (4 same-day runs agree: docs/measurements.md, Repeatability)
-- New experiments (speed and accuracy, hardware-specific): [`experiments.md`](experiments.md).
+- New experiments (speed and accuracy, hardware-specific): experiments-not-yet-run.md (provenance lab).
   Stopping point 2026-11-08 night: C1, C2, C3 and A1 done (09a927f, 0bbacce). Next: B1 + D1
   together (MLP layers on the matrix units, with their error against an fp64 reference). Open
   question from C2: why the launch phase is bimodal (~2x) between runs.

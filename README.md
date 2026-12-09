@@ -40,8 +40,8 @@ zig-out/bin/zstrata gpu --list-stats # the per-shader statistics this driver rep
 
 - Plan and progress: [`docs/PLAN.md`](docs/PLAN.md)
 - Numbers and what they mean: [`docs/measurements.md`](docs/measurements.md)
-- What to do in other projects to stay fast (measured, both OSes):
-  [`docs/speed-playbook.md`](docs/speed-playbook.md)
+- Lab work done with the suite (the speed playbook, experiments to run, machine settings) is
+  kept outside this repo, in a separate lab notebook: zstrata is the instrument, not the lab.
 - Page: `docs/page/strata.html` (rebuild: `zig build page`)
 - Run-to-run spread: `zig build spread -- docs/data/runs/run*.csv`
 
