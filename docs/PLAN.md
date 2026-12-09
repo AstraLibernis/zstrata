@@ -42,7 +42,7 @@ cause in our code first (measurements.md, "Windows gaps: ours or the OS?").
 **Owner:** experiment with the ways to keep things fast and document them for the other
 projects. New rows: hybrid fence wait, CPU cost of each wait, batching dispatches, vec4 loads
 from shared memory (`lds4`) and from buffers (`mem4`), spawn with a 1 MiB stack. Results and
-how to apply them: `docs/speed-playbook.md`.
+how to apply them: the speed playbook (provenance lab).
 
 ## Later (not started)
 - Run the new rows on Linux (lds4, mem4, wait, batch, spawn-join-1mib, roundtrip splits have
@@ -52,7 +52,7 @@ how to apply them: `docs/speed-playbook.md`.
 - Apply the guide to real code: M9's training kernel (register spill), zarbor (which parts, if
   any, belong on the GPU)
 - Repeat on another day (4 same-day runs agree: docs/measurements.md, Repeatability)
-- New experiments (speed and accuracy, hardware-specific): [`experiments.md`](experiments.md).
+- New experiments (speed and accuracy, hardware-specific): experiments-not-yet-run.md (provenance lab).
   Stopping point 2026-11-08 night: C1, C2, C3 and A1 done (09a927f, 0bbacce). Next: B1 + D1
   together (MLP layers on the matrix units, with their error against an fp64 reference). Open
   question from C2: why the launch phase is bimodal (~2x) between runs.
