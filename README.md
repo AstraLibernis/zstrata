@@ -51,8 +51,8 @@ zig-out/bin/zstrata gpu --list-stats # the per-shader statistics this driver rep
   is kept in a folder beside it, `../zstrata-findings`, or where `$ZSTRATA_FINDINGS` points
   (`tools/findings.zig`). The repository holds no measurements of anyone's hardware.
 - Numbers and what they mean: `../zstrata-findings/measurements.md`
-- What to do in other projects to stay fast (measured, both OSes):
-  [`docs/speed-playbook.md`](docs/speed-playbook.md)
+- Lab work done with the suite (the speed playbook, experiments to run, machine settings) is
+  kept outside this repo, in `../zstrata-findings` on the Linux machine and a separate lab notebook: zstrata is the instrument, not the lab.
 - Page: `../zstrata-findings/page/strata.html` (rebuild: `zig build page`)
 - Run-to-run spread: `zig build spread -- ../zstrata-findings/runs/run5[3-6]-*.csv` (the runs of one set)
 - Results archive: every run is kept in `../zstrata-findings/runs`; `../zstrata-findings/eras.tsv` says which runs

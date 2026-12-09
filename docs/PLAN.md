@@ -42,7 +42,7 @@ cause in our code first (measurements.md, "Windows gaps: ours or the OS?").
 **Owner:** experiment with the ways to keep things fast and document them for the other
 projects. New rows: hybrid fence wait, CPU cost of each wait, batching dispatches, vec4 loads
 from shared memory (`lds4`) and from buffers (`mem4`), spawn with a 1 MiB stack. Results and
-how to apply them: `docs/speed-playbook.md`.
+how to apply them: the speed playbook (provenance lab).
 
 ## S9 Native Linux, gaps against Windows ✓ (2026-11-26)
 **Owner:** test on Linux; find, prove and fix what trails Windows. 4 runs before (run29-32),
@@ -384,7 +384,7 @@ from era 3 runs. **Windows is out of S10 (owner, 2026-11-30: "dont worry about w
 now")**: no Windows reruns. The ceiling check keeps comparing against the existing Windows runs
 (23-26) and has to say clearly that they are from era 1.
 
-**Not in S10:** other-GPU portability, portable `tools/linux`, anything in `experiments.md`.
+**Not in S10:** other-GPU portability, portable `tools/linux`, anything in the experiments list (provenance lab).
 
 **Decided (owner, 2026-11-30):** era log = `../zstrata-findings/eras.tsv`; step 3 comes before the merge;
 no Windows work in S10. CI for Windows (step 4) still runs, since it needs no Windows machine.
@@ -395,7 +395,7 @@ no Windows work in S10. CI for Windows (step 4) still runs, since it needs no Wi
 - Apply the guide to real code: M9's training kernel (register spill), zarbor (which parts, if
   any, belong on the GPU)
 - Repeat on another day (4 same-day runs agree: ../zstrata-findings/measurements.md, Repeatability)
-- New experiments (speed and accuracy, hardware-specific): [`experiments.md`](experiments.md).
+- New experiments (speed and accuracy, hardware-specific): experiments-not-yet-run.md (provenance lab).
   Stopping point 2026-11-08 night: C1, C2, C3 and A1 done (09a927f, 0bbacce). Next: B1 + D1
   together (MLP layers on the matrix units, with their error against an fp64 reference). Open
   question from C2: why the launch phase is bimodal (~2x) between runs.
