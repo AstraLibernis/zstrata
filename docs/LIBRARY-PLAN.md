@@ -78,7 +78,7 @@ zstrata downloads **vulkan-zig** (a generator of Zig bindings, from a third part
 | L0 | **(done 2026-12-14)** **Inventory, read only.** Every function and type each user calls (the table above, completed per file and line). For each library file, the three versions compared: what each change was for, and which machine needed it. New work on the machine branches stops until L1. | A table in this file: per library file, the versions, their differences and the reason for each, and whether it belongs to the shared core or to one machine's folder (Q3); per user, the exact names it calls |
 | L1 | **(done 2026-12-14)** **One line, machine folders** (Q3). Everything comes to `main`. Library files are split: the shared core (newest version of each file) in `lib/`, each machine's own code in its folder (`windows/`, `linux/`, `iris-xe/`), taken from that machine's branch unchanged where possible. Each line's measurement work lands in its own folder too. Old branch heads become read-only tags, then the branches are deleted | One `main`; no machine-specific code in a core file (each OS/device choice points into a machine folder); library tests pass on Linux; the Windows build compiles (cross-compile from Linux); the measuring program runs; no other branch left |
 | L2 | **(done 2026-12-14)** **The library's own shape.** `lib/` (Q2) with its own `build.zig` and `build.zig.zon` that need nothing outside it: the pinned Vulkan bindings (Q4), no downloads. Exported names reviewed once, each with a doc comment; the measuring program imports the library through the same door as any user. Version 0.3.0 | Builds and tests pass with the network off; Windows cross-compile passes; the measuring program's numbers unchanged against a run before L2 |
-| L3 | **The single home filled.** zarbor's pool form (its 2026-12-14 measurement) replaces or merges into zstrata's; zarbor's radix sort (`sortHigh32`) joins zstrata's sorts. The sorts are measured against each other on the callers' real jobs (zarbor's D3 P3, moved here), and the fastest per job kept. The pool tests of both come along | Every sort's output equal to `std.mem.sort`'s in tests; a planted break in each kept sort caught; measurements written down with spread and the noise floor |
+| L3 | **(done 2026-12-14)** **The single home filled.** zarbor's pool form (its 2026-12-14 measurement) replaces or merges into zstrata's; zarbor's radix sort (`sortHigh32`) joins zstrata's sorts. The sorts are measured against each other on the callers' real jobs (zarbor's D3 P3, moved here), and the fastest per job kept. The pool tests of both come along | Every sort's output equal to `std.mem.sort`'s in tests; a planted break in each kept sort caught; measurements written down with spread and the noise floor |
 | L4 | **The way in.** Fold (Q1): one command copies `lib/` from `main` (core and all machine folders) into a project with a stamp file (zstrata commit, version, sha256 per file), and one check, run by the project's own build, says "same as 0.3.0", "edited here" or "behind". | Folding into an empty scratch project works; a planted edit and an older copy are each reported |
 | L5 | **Every user switches, one at a time, each by its own checks.** zarbor (its `src/base/` pool and radix go; zarbor's own tests, golden, identical-output check); zstrata-bench; zig-vs-python (its hand copies replaced); zpack (its own GPU layer replaced, or kept with a stated reason); zephem's bench tool | No project downloads zstrata or keeps an unstamped copy; each project's checks pass and its outputs are unchanged |
 | L6 | **Written down and guarded.** zstrata's README: how to take the library in and what each piece promises. Each user's rules check (zarbor has one) refuses any new outside link other than the zstrata library | A planted extra link fails the rules check in each user |
@@ -197,6 +197,52 @@ and their heads kept as tags `line/linux`, `line/linux-parity`, `line/windows`,
 - **Fixed on the way:** the measuring tools looked for the findings folder relative to the
   repository root; since L1 they run in `measure/linux`, so the path is now
   `../../../zstrata-findings` (`tools/findings.zig`).
+
+## L3 result (2026-12-14)
+
+- **Pool: zstrata's kept, zarbor's tests added.** zarbor's pool form and zstrata's compile to
+  the same `parallelFor` and drain machine code (ReleaseFast, x86_64). zarbor's one measured
+  gain (D3, 1.5% from a 16 KiB worker stack) did not repeat: on zarbor's full table CV, 16 KiB
+  and 1 MiB stacks alternated in both orders land within each other's spread (10.87-10.92 s,
+  spread about 0.08 s), so D3's figure was build layout. zstrata's pool keeps its seq_cst fix,
+  safety check and `chunkFor`; zarbor's two tests (50 rounds of one thread per core; the
+  submitter staying busy past the spin budget) are in `lib/pool.zig`.
+- **Sort: `radix` kept, `sortHigh32` removed.** Both sort an `f32Key` in the high half of a
+  u64 (zarbor's jobs). Measured with one program per way (`tools/sortjobs.zig`, commit
+  307a6aa; removed after), each output checked equal to `std.mem.sort`'s first, 21 timings per
+  job (median kept), 6 runs per way alternated ABBA. Jobs: AUC on random scores, on 16
+  distinct scores and on sorted scores (133k and 1M rows); profile of the 16 numeric columns
+  of zarbor's 500k-row bench table. Machine: governor and EPP `performance`, load under 1.
+- **First round:** `radix` faster on 21 of 23 jobs (radix/sortHigh32 0.77-0.86), slower only
+  on the 16-value AUC (1.11 at both sizes). Cause: `radix` always made four passes;
+  `sortHigh32` skips a byte every key shares, and 16 distinct scores share two. One change:
+  `radix` now skips such a digit too (its one counting read already shows it).
+- **Second round** (µs, lowest-highest of the 6 runs' medians):
+
+  | Job | Rows | sortHigh32 | radix before | radix after |
+  | --- | ---: | ---: | ---: | ---: |
+  | AUC random | 1,000,000 | 4063-4073 | 3297-3319 | 3309-3318 |
+  | AUC 16 values | 1,000,000 | 2101-2196 | 2422-2535 | 1928-2045 |
+  | AUC sorted | 1,000,000 | 4052-4071 | 3172-3222 | 3178-3313 |
+  | AUC 16 values | 133,000 | 272-296 | 325-344 | 257-277 |
+  | profile, uniform column (u0) | 500,000 | 2521-2545 | 1960-1969 | 1958-1975 |
+  | profile, Age | 489,649 | 2184-2199 | 1703-1711 | 1703-1717 |
+  | profile, CabinNum | 488,521 | 1825-1895 | 1564-1597 | 1566-1604 |
+
+  The other 16 jobs read the same way (radix after 0.77-0.86 of sortHigh32). Where no digit is
+  shared, radix before and after overlap. **Noise floor:** the same program across the 6 runs
+  spreads 0.2-2% on most jobs and up to 8.8% on the 16-value AUC; `sortHigh32` rebuilt with its
+  own code unchanged moved its 16-value rows by about 4% (build layout). Every difference
+  above is larger than both, except the 16-value AUC at 133k rows, where the two ranges
+  overlap: a tie there, not a loss for `radix`.
+- **Kept:** `radix` (with the skip) and `f32Key` (zarbor's key: -0 and +0 tie, which an AUC
+  needs; zstrata's `floats` keeps its own order, -0 before +0). `floats`, `floatIndex` and the
+  audit have no zarbor counterpart and stay as they were.
+- **Checks:** library 20/20 (the new test compares `radix` on `f32Key` against
+  `std.mem.sort` on four shapes, signed zeros and shared digits included); measure/linux 73/73;
+  Windows suite 39/41 (2 skipped, as before) and its cross-compile. Planted breaks, each caught
+  by the tests: skipping a digit shared by all but one item; the old odd-pass copy-back with
+  skipping on; `f32Key` without the zero fold.
 
 ## Not in this plan
 

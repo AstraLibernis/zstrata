@@ -14,7 +14,7 @@ const small = 256;
 
 /// Sorts `items` ascending by `key_bits` bits of each item starting at bit `shift`, taking
 /// `digit_bits` bits per pass. Stable. `scratch.len` must equal `items.len`. The result is in
-/// `items`.
+/// `items`. A digit that every item shares costs no pass: the one counting read shows it.
 ///
 /// `T` is an unsigned integer. With `shift` and `key_bits` covering only part of it, the rest
 /// of each item rides along as a payload.
@@ -194,39 +194,6 @@ pub fn f32Key(x: f32) u32 {
     return if (bits >> 31 == 1) ~bits else bits | 0x8000_0000;
 }
 
-/// Sorts `src` by the high 32 bits of each item (a key such as `f32Key(x) << 32`, with a 32-bit
-/// payload below), using `dst` (same length) as the second buffer; returns whichever of the two
-/// holds the result. Stable. A byte that every key shares is skipped. (zarbor's base
-/// `radix.sortHigh32`, 2026-12-14.)
-pub fn sortHigh32(src_in: []u64, dst_in: []u64) []u64 {
-    std.debug.assert(src_in.len == dst_in.len);
-    const n = src_in.len;
-    var src = src_in;
-    var dst = dst_in;
-    if (n < 2) return src;
-    var shift: u6 = 32;
-    while (true) : (shift += 8) {
-        var count: [256]usize = @splat(0);
-        for (src) |v| count[@as(u8, @truncate(v >> shift))] += 1;
-        if (count[@as(u8, @truncate(src[0] >> shift))] != n) {
-            var at: usize = 0;
-            for (&count) |*c| {
-                const k = c.*;
-                c.* = at;
-                at += k;
-            }
-            for (src) |v| {
-                const b: u8 = @truncate(v >> shift);
-                dst[count[b]] = v;
-                count[b] += 1;
-            }
-            std.mem.swap([]u64, &src, &dst);
-        }
-        if (shift == 56) break;
-    }
-    return src;
-}
-
 // ---------------------------------------------------------------- tests
 
 const testing = std.testing;
@@ -393,10 +360,11 @@ test "sort: floatIndex gives back every byte it borrowed, also when memory runs 
     for (idx, 0..) |v, i| try testing.expectEqual(@as(u32, @intCast(i)), v);
 }
 
-test "sort: sortHigh32 and radix on the high half give std.mem.sort's stable order, signed zeros included" {
-    // From zarbor's radix test (src/test/radix_test.zig, 2026-12-14), widened: both ways of
-    // sorting an `f32Key` in the high half, checked against a stable comparison sort of the
-    // same items, with the row number as payload so a lost or reordered tie shows.
+test "sort: radix on an f32Key in the high half gives std.mem.sort's stable order, signed zeros included" {
+    // From zarbor's radix test (src/test/radix_test.zig, 2026-12-14), widened: zarbor's jobs
+    // (an AUC, a column profile) sort an `f32Key` in the high half; checked against a stable
+    // comparison sort of the same items, with the row number as payload so a lost or reordered
+    // tie shows. Shape 1 leaves the two low key bytes shared, so passes are skipped.
     const gpa = testing.allocator;
     var prng: std.Random.DefaultPrng = .init(3);
     const r = prng.random();
@@ -405,8 +373,6 @@ test "sort: sortHigh32 and radix on the high half give std.mem.sort's stable ord
     defer gpa.free(vals);
     const want = try gpa.alloc(u64, n);
     defer gpa.free(want);
-    const a = try gpa.alloc(u64, 2 * n);
-    defer gpa.free(a);
     const b = try gpa.alloc(u64, 2 * n);
     defer gpa.free(b);
     const ByKey = struct {
@@ -427,10 +393,8 @@ test "sort: sortHigh32 and radix on the high half give std.mem.sort's stable ord
             for (vals, 0..) |*v, i| v.* = @floatFromInt(i);
         }
         for (want, vals, 0..) |*w, v, i| w.* = @as(u64, f32Key(v)) << 32 | i;
-        @memcpy(a[0..n], want);
         @memcpy(b[0..n], want);
         std.mem.sort(u64, want, {}, ByKey.less);
-        try testing.expectEqualSlices(u64, want, sortHigh32(a[0..n], a[n..]));
         radix(u64, 8, 32, 32, b[0..n], b[n..]);
         try testing.expectEqualSlices(u64, want, b[0..n]);
         // -0 and +0 share a key.
