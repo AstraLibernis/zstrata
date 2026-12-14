@@ -270,6 +270,19 @@ and their heads kept as tags `line/linux`, `line/linux-parity`, `line/windows`,
   refused. Library 21/21 (a STAMP format test added), measure/linux 73/73, Windows suite 39/41
   (2 skipped, as before) and its cross-compile.
 
+## L5 progress (2026-12-14)
+
+- **zarbor: switched** (zarbor a1b922d). The library is folded into `src/vendor/zstrata`
+  (from a6becf9) and is zarbor's base module `zstrata`; zarbor's own `pool` and `radix`, their
+  tests, the D3 bench programs and the download of zstrata 0.2.0 are gone; metric and profile
+  call `sort.radix` on the same `f32Key` keys; neurons' `gpu` is built from the copy.
+  `addStampCheckDir` (lib/build.zig) runs the check from zarbor's own build: a planted edit in
+  the copy failed `zig build`. Against zarbor 2e93862: test, golden, test-all 238/239 (1
+  skipped, as before), neurons-capability 14/14, neurons-experiments, audit-test and check
+  (zarbor's rules included) pass; verify.sh IDENTICAL (audit reports, neurons scores, error
+  map, predictions, SHAP, weights, features).
+- Left: zstrata-bench, zig-vs-python, zpack, zephem's bench tool.
+
 ## Not in this plan
 
 New library features, new measurements on the machine map, and zarbor's other work (F4, F5).
