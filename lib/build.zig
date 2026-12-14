@@ -14,6 +14,8 @@
 //!     const zdep = b.dependency("zstrata", .{ .target = target, .optimize = optimize });
 //!     b.getInstallStep().dependOn(@import("zstrata").addStampCheck(b, zdep));
 //!
+//! or, when the project builds the modules from the copy itself, `addStampCheckDir(b, b.path(COPY))`.
+//!
 //! It needs nothing outside this folder: the Vulkan bindings are the pinned, read copy in
 //! vulkan/ (see vulkan/README.md), so a build downloads nothing.
 
@@ -67,9 +69,20 @@ pub fn build(b: *std.Build) void {
 /// The stamp check for a project that holds a folded copy of this library as dependency `dep`:
 /// fails when the copy was edited, notes when zstrata's lib/ has moved on (stamp.zig).
 pub fn addStampCheck(b: *std.Build, dep: *std.Build.Dependency) *std.Build.Step {
-    const run = b.addRunArtifact(dep.artifact("stamp"));
+    return addStampCheckDir(b, dep.path("."));
+}
+
+/// The same check for a copy at `dir` that the project builds from its own files rather than
+/// through a dependency (its build makes the modules from the copy's files).
+pub fn addStampCheckDir(b: *std.Build, dir: std.Build.LazyPath) *std.Build.Step {
+    const stamp = b.addExecutable(.{ .name = "zstrata-stamp", .root_module = b.createModule(.{
+        .root_source_file = dir.path(b, "stamp.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+    }) });
+    const run = b.addRunArtifact(stamp);
     run.addArg("check");
-    run.addDirectoryArg(dep.path("."));
+    run.addDirectoryArg(dir);
     run.has_side_effects = true;
     return &run.step;
 }
