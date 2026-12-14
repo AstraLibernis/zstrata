@@ -12,8 +12,9 @@ const simd = @import("simd.zig");
 
 const os = if (builtin.os.tag == .windows) @import("windows/host.zig") else @import("linux/host.zig");
 
-/// See simd.zig: fused multiply-add only where the build's CPU has the instruction.
+/// See simd.zig: whether the build's CPU has a fused multiply-add instruction.
 pub const fused_is_an_instruction = simd.fused_is_an_instruction;
+/// See simd.zig: a multiply-add, fused only where that is an instruction.
 pub const mulAdd = simd.mulAdd;
 
 /// Monotonic nanoseconds. Linux: CLOCK_MONOTONIC. Windows: QueryPerformanceCounter.

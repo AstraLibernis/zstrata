@@ -24,10 +24,8 @@ pub fn build(b: *std.Build) void {
     const zdep = b.dependency("zstrata", .{ .target = target, .optimize = optimize });
     const lib = zdep.module("zstrata");
     b.modules.put(b.graph.arena, "zstrata", lib) catch @panic("OOM");
-    if (zdep.builder.modules.get("gpu")) |gpu| {
-        b.modules.put(b.graph.arena, "gpu", gpu) catch @panic("OOM");
-        b.modules.put(b.graph.arena, "vulkan", zdep.module("vulkan")) catch @panic("OOM");
-    }
+    b.modules.put(b.graph.arena, "gpu", zdep.module("gpu")) catch @panic("OOM");
+    b.modules.put(b.graph.arena, "vulkan", zdep.module("vulkan")) catch @panic("OOM");
 
     // What the suite's modules share beyond the library: the chase and the timeline.
     const suite = b.createModule(.{

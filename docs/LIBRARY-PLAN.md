@@ -75,9 +75,9 @@ zstrata downloads **vulkan-zig** (a generator of Zig bindings, from a third part
 
 | Phase | What | Done when |
 | --- | --- | --- |
-| L0 | **Inventory, read only.** Every function and type each user calls (the table above, completed per file and line). For each library file, the three versions compared: what each change was for, and which machine needed it. New work on the machine branches stops until L1. | A table in this file: per library file, the versions, their differences and the reason for each, and whether it belongs to the shared core or to one machine's folder (Q3); per user, the exact names it calls |
-| L1 | **One line, machine folders** (Q3). Everything comes to `main`. Library files are split: the shared core (newest version of each file) in `lib/`, each machine's own code in its folder (`windows/`, `linux/`, `iris-xe/`), taken from that machine's branch unchanged where possible. Each line's measurement work lands in its own folder too. Old branch heads become read-only tags, then the branches are deleted | One `main`; no machine-specific code in a core file (each OS/device choice points into a machine folder); library tests pass on Linux; the Windows build compiles (cross-compile from Linux); the measuring program runs; no other branch left |
-| L2 | **The library's own shape.** `lib/` (Q2) with its own `build.zig` and `build.zig.zon` that need nothing outside it: the pinned Vulkan bindings (Q4), no downloads. Exported names reviewed once, each with a doc comment; the measuring program imports the library through the same door as any user. Version 0.3.0 | Builds and tests pass with the network off; Windows cross-compile passes; the measuring program's numbers unchanged against a run before L2 |
+| L0 | **(done 2026-12-14)** **Inventory, read only.** Every function and type each user calls (the table above, completed per file and line). For each library file, the three versions compared: what each change was for, and which machine needed it. New work on the machine branches stops until L1. | A table in this file: per library file, the versions, their differences and the reason for each, and whether it belongs to the shared core or to one machine's folder (Q3); per user, the exact names it calls |
+| L1 | **(done 2026-12-14)** **One line, machine folders** (Q3). Everything comes to `main`. Library files are split: the shared core (newest version of each file) in `lib/`, each machine's own code in its folder (`windows/`, `linux/`, `iris-xe/`), taken from that machine's branch unchanged where possible. Each line's measurement work lands in its own folder too. Old branch heads become read-only tags, then the branches are deleted | One `main`; no machine-specific code in a core file (each OS/device choice points into a machine folder); library tests pass on Linux; the Windows build compiles (cross-compile from Linux); the measuring program runs; no other branch left |
+| L2 | **(done 2026-12-14)** **The library's own shape.** `lib/` (Q2) with its own `build.zig` and `build.zig.zon` that need nothing outside it: the pinned Vulkan bindings (Q4), no downloads. Exported names reviewed once, each with a doc comment; the measuring program imports the library through the same door as any user. Version 0.3.0 | Builds and tests pass with the network off; Windows cross-compile passes; the measuring program's numbers unchanged against a run before L2 |
 | L3 | **The single home filled.** zarbor's pool form (its 2026-12-14 measurement) replaces or merges into zstrata's; zarbor's radix sort (`sortHigh32`) joins zstrata's sorts. The sorts are measured against each other on the callers' real jobs (zarbor's D3 P3, moved here), and the fastest per job kept. The pool tests of both come along | Every sort's output equal to `std.mem.sort`'s in tests; a planted break in each kept sort caught; measurements written down with spread and the noise floor |
 | L4 | **The way in.** Fold (Q1): one command copies `lib/` from `main` (core and all machine folders) into a project with a stamp file (zstrata commit, version, sha256 per file), and one check, run by the project's own build, says "same as 0.3.0", "edited here" or "behind". | Folding into an empty scratch project works; a planted edit and an older copy are each reported |
 | L5 | **Every user switches, one at a time, each by its own checks.** zarbor (its `src/base/` pool and radix go; zarbor's own tests, golden, identical-output check); zstrata-bench; zig-vs-python (its hand copies replaced); zpack (its own GPU layer replaced, or kept with a stated reason); zephem's bench tool | No project downloads zstrata or keeps an unstamped copy; each project's checks pass and its outputs are unchanged |
@@ -172,6 +172,31 @@ and their heads kept as tags `line/linux`, `line/linux-parity`, `line/windows`,
   (`survey`, `cpu --only sync,clock`) and records its commit.
 - Not checked: running anything on Windows (needs the Surface or the Windows side), and the C#
   runtimer (needs dotnet).
+
+## L2 result (2026-12-14)
+
+- **Nothing fetched.** `lib/vulkan/` holds the generated `vk.zig` (byte for byte the file the
+  0.2.0 build generated), the `vk.xml` it came from, both licences and a README with sources,
+  hashes and how it was read. `lib/build.zig.zon` has no dependencies; `-Dlib-only` is gone
+  (nothing left to skip).
+- **Read.** 58,431 lines sorted by shape; the code with bodies (flag helpers, loaders, wrappers,
+  127 distinct line shapes) read through. Nothing opens files, uses the network, starts
+  processes, uses assembly or exports symbols (details in `lib/vulkan/README.md`).
+- **Offline check.** In a namespace with no network and an empty Zig package cache: library
+  20/20, Windows suite 39/41 (2 skipped, as before), Windows cross-compiles of the suite and of
+  zstrata-gpu all pass, 0 packages fetched. measure/linux 72/73 there: the survey's poke test
+  refuses because that namespace runs as root, which is the survey's intended refusal; 73/73
+  outside it.
+- **Names.** Every public name in the library's shared files has a doc comment (45 added).
+- **Numbers.** The program's code is the same, but the binary is not byte-identical (commit
+  string and source paths shift the layout 16 bytes). Six full runs alternated before
+  (8a81abd) and after, none flagged disturbed; `zig build gate`: 930 rows, 14 beyond their
+  own spread, 7 better and 7 worse, and every worse value lies inside the range of the 32
+  earlier Linux runs in the findings folder (e.g. `cpu,branch,random` 2.45 ns, earlier
+  2.22-2.51). Read as the known build-layout effect, not a change.
+- **Fixed on the way:** the measuring tools looked for the findings folder relative to the
+  repository root; since L1 they run in `measure/linux`, so the path is now
+  `../../../zstrata-findings` (`tools/findings.zig`).
 
 ## Not in this plan
 

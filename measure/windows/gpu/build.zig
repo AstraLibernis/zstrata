@@ -36,9 +36,8 @@ pub fn build(b: *std.Build) void {
 fn rootModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) ?*std.Build.Module {
     const suite = b.dependency("suite", .{ .target = target, .optimize = optimize });
     const core = suite.module("core");
-    // Absent while the Vulkan packages are still being fetched; the build then runs again.
-    const vulkan = suite.builder.modules.get("vulkan") orelse return null;
-    const gpu = suite.builder.modules.get("gpu") orelse return null;
+    const vulkan = suite.module("vulkan");
+    const gpu = suite.module("gpu");
     const mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,

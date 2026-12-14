@@ -50,6 +50,8 @@ const track_use = std.debug.runtime_safety;
 /// Half-open range plus worker id.
 pub const TaskFn = *const fn (ctx: *anyopaque, worker: usize, begin: usize, end: usize) void;
 
+/// A fixed set of worker threads plus the submitter, running one `parallelFor` at a time (see
+/// the top of this file). Make one with `init`, share it, end it with `deinit`.
 pub const Pool = struct {
     gpa: std.mem.Allocator,
     /// Spawned helpers; the submitter is worker 0, so concurrency is `threads.len + 1`.
@@ -98,6 +100,7 @@ pub const Pool = struct {
         return p;
     }
 
+    /// Stop and join the workers and free the pool. No `parallelFor` may be running.
     pub fn deinit(p: *Pool) void {
         const gpa = p.gpa;
         const threads = p.threads;
@@ -110,6 +113,7 @@ pub const Pool = struct {
         gpa.destroy(p);
     }
 
+    /// How many threads a `parallelFor` runs on: the helpers plus the submitter.
     pub fn workerCount(p: *const Pool) usize {
         return p.threads.len + 1;
     }

@@ -6,7 +6,10 @@
 //! ../measure use it through this file like any other project.
 //!
 //!     zig build test        the library's tests (`gpu`'s need a Vulkan device)
-//!     zig build test-cpu    only the `zstrata` module's tests (no GPU, no Vulkan download)
+//!     zig build test-cpu    only the `zstrata` module's tests (no GPU needed)
+//!
+//! It needs nothing outside this folder: the Vulkan bindings are the pinned, read copy in
+//! vulkan/ (see vulkan/README.md), so a build downloads nothing.
 
 const std = @import("std");
 
@@ -23,18 +26,16 @@ pub fn build(b: *std.Build) void {
     const lib_tests = b.addRunArtifact(b.addTest(.{ .root_module = lib }));
     b.step("test-cpu", "Run the `zstrata` module's tests (no GPU needed)").dependOn(&lib_tests.step);
 
-    // A project that only imports `zstrata` passes -Dlib-only, so the Vulkan packages are
-    // never fetched.
-    const lib_only = b.option(bool, "lib-only", "Only the `zstrata` module: no `gpu` module") orelse false;
     const test_step = b.step("test", "Run all of the library's tests (CPU and GPU)");
     test_step.dependOn(&lib_tests.step);
-    if (lib_only) return;
 
     // The Vulkan layer, and the `vulkan` bindings it is built with, so a project that uses it
-    // shares one copy of both. Null while the Vulkan packages are still being fetched; the
-    // build then runs again.
-    const vulkan = vulkanModule(b) orelse return;
-    b.modules.put(b.graph.arena, "vulkan", vulkan) catch @panic("OOM");
+    // shares one copy of both.
+    const vulkan = b.addModule("vulkan", .{
+        .root_source_file = b.path("vulkan/vk.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
     const gpu = b.addModule("gpu", .{
         .root_source_file = b.path("gpu.zig"),
         .target = target,
@@ -44,12 +45,4 @@ pub fn build(b: *std.Build) void {
         .imports = &.{ .{ .name = "vulkan", .module = vulkan }, .{ .name = "zstrata", .module = lib } },
     });
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = gpu })).step);
-}
-
-/// The Vulkan bindings, generated from the registry of the pinned headers.
-fn vulkanModule(b: *std.Build) ?*std.Build.Module {
-    const headers = b.lazyDependency("vulkan_headers", .{}) orelse return null;
-    return (b.lazyDependency("vulkan", .{
-        .registry = headers.path("registry/vk.xml"),
-    }) orelse return null).module("vulkan-zig");
 }

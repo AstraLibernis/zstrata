@@ -15,12 +15,15 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
+/// The alignment `allocBig` gives: the smallest page size of the target.
 pub const page = std.heap.page_size_min;
+/// A huge page: 2 MiB. Blocks this big and up are huge-page candidates on Linux.
 pub const huge_page = 2 << 20;
 const is_linux = builtin.os.tag == .linux;
 /// The 2 MiB mapping; only Linux has one (Windows hands out big blocks page-aligned already).
 const linux_mem = @import("linux/mem.zig");
 
+/// What page size to ask the OS for (Linux only; elsewhere the OS decides).
 pub const Pages = enum {
     /// 2 MiB pages where the OS gives them on request (Linux); the OS default elsewhere.
     huge,
@@ -40,6 +43,7 @@ pub fn allocBig(comptime T: type, n: usize, pages: Pages) error{OutOfMemory}![]a
     return @as([*]align(page) T, @ptrCast(ptr))[0..n];
 }
 
+/// Give back a block from `allocBig` (the same `T`, the whole slice).
 pub fn freeBig(comptime T: type, mem: []align(page) T) void {
     const bytes = mem.len * @sizeOf(T);
     if (!is_linux or bytes < huge_page) return std.heap.page_allocator.free(mem);

@@ -25,7 +25,7 @@ were merged here on 2026-12-14; their last heads are kept as the tags `line/linu
 
 ```sh
 cd lib
-zig build test-cpu -Dlib-only=true   # the `zstrata` module's tests, no GPU or Vulkan needed
+zig build test-cpu                   # the `zstrata` module's tests, no GPU needed
 zig build test                       # all of them; the GPU tests need a Vulkan device
 ```
 
@@ -37,8 +37,8 @@ zig build test                       # all of them; the GPU tests need a Vulkan 
 - `host`: clock, thread CPU time, pinning, sleep, core topology, page faults, throttling.
 - `cpuid`: CPUID and its cache list.
 - `log`: the library's notes. Silent unless the program sets `zstrata.log.sink`.
-- `gpu` (separate module): the Vulkan layer. Its bindings are fetched on first build for now;
-  the plan replaces that with a pinned copy kept in `lib/`.
+- `gpu` (separate module): the Vulkan layer, on the pinned and read bindings in
+  `lib/vulkan/` (see its README). Building the library downloads nothing.
 
 How other projects take the library in is being settled in `docs/LIBRARY-PLAN.md` (a stamped
 copy of `lib/`, phase L4). Until then, existing users keep their pinned versions.

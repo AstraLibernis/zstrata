@@ -18,7 +18,9 @@
 const std = @import("std");
 
 pub const variable = "ZSTRATA_FINDINGS";
-pub const beside_the_repository = "../zstrata-findings";
+/// The tools run in measure/linux (the build sets that), three folders below the one that holds
+/// the repository.
+pub const beside_the_repository = "../../../zstrata-findings";
 
 var folder: []const u8 = beside_the_repository;
 
@@ -39,10 +41,10 @@ pub fn at(arena: std.mem.Allocator, name: []const u8) []const u8 {
 }
 
 /// What to say when a file of the folder cannot be read.
-pub const hint = "the findings folder is " ++ beside_the_repository ++ " beside the repository, or what $" ++ variable ++ " names";
+pub const hint = "the findings folder is zstrata-findings beside the repository (" ++ beside_the_repository ++ " from measure/linux), or what $" ++ variable ++ " names";
 
 test "findings: a path inside the folder" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
-    try std.testing.expectEqualStrings("../zstrata-findings/runs/run1.csv", at(arena_state.allocator(), "runs/run1.csv"));
+    try std.testing.expectEqualStrings("../../../zstrata-findings/runs/run1.csv", at(arena_state.allocator(), "runs/run1.csv"));
 }

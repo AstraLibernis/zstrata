@@ -7,8 +7,10 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
+/// Whether the target has the CPUID instruction; elsewhere every query returns zeros.
 pub const is_x86 = builtin.cpu.arch == .x86_64 or builtin.cpu.arch == .x86;
 
+/// The four registers one CPUID query returns.
 pub const Leaf = struct { a: u32, b: u32, c: u32, d: u32 };
 
 /// One CPUID query; all zero when not x86.
@@ -29,8 +31,10 @@ pub fn cpuid(leaf: u32, sub: u32) Leaf {
     return .{ .a = a, .b = b, .c = c, .d = d };
 }
 
+/// What a cache holds, as CPUID numbers it.
 pub const Kind = enum(u8) { data = 1, instruction = 2, unified = 3 };
 
+/// One cache as CPUID describes it; `bytes` = ways x partitions x line x sets.
 pub const Cache = struct {
     level: u8,
     kind: Kind,

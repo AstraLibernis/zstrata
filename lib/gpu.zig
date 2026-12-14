@@ -11,6 +11,8 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+/// The Vulkan bindings this layer is built with (vulkan/vk.zig), for callers that need a raw
+/// Vulkan type or call.
 pub const vk = @import("vulkan");
 const host = @import("zstrata").host;
 const log = @import("zstrata").log;
@@ -67,6 +69,7 @@ pub var validation_messages: std.atomic.Value(u32) = .init(0);
 /// printed them as "vulkan loader error". Turn on to diagnose a device that will not open.
 pub var show_loader_notes = false;
 
+/// What `Context.init` opens: validation, which GPU, and the extensions and features to turn on.
 pub const Options = struct {
     /// Validation layer and debug messenger. Defaults to on in Debug, off in release builds,
     /// because the layer slows every call down.
@@ -97,6 +100,8 @@ pub const OptionalFeature = struct {
     /// Offset of the first Bool32 in every features struct: s_type, padding, p_next.
     const header = @offsetOf(vk.PhysicalDeviceVulkan12Features, "sampler_mirror_clamp_to_edge");
 
+    /// Tie `features` (a pointer to a vk.PhysicalDevice*Features struct, filled with the bits
+    /// wanted) to `extension`. The struct must outlive `Context.init`, which edits it.
     pub fn of(extension: [*:0]const u8, features: anytype) OptionalFeature {
         const T = @TypeOf(features.*);
         comptime std.debug.assert(@offsetOf(T, "p_next") + @sizeOf(?*anyopaque) == header);
@@ -116,6 +121,8 @@ pub const OptionalFeature = struct {
     }
 };
 
+/// One GPU opened for compute: the loader, instance, device, one compute queue (and a second
+/// one where the driver has another compute family), and what was enabled. `init`, then `deinit`.
 pub const Context = struct {
     lib: Loader,
     vkb: vk.BaseWrapper,
@@ -147,7 +154,9 @@ pub const Context = struct {
     required_on: [max_required][*:0]const u8 = undefined,
     required_len: usize = 0,
 
+    /// The most optional extensions `Options.optional_extensions` may name.
     pub const max_optional = 8;
+    /// The most required extensions `Options.device_extensions` may name.
     pub const max_required = 16;
 
     /// Whether a compute pipeline may be pinned to `width` lanes per subgroup.
@@ -166,6 +175,8 @@ pub const Context = struct {
         return false;
     }
 
+    /// Open the GPU `opts` names (by default the first discrete one, else the first integrated
+    /// one). Fails when no device offers a compute queue or a required extension.
     pub fn init(gpa: std.mem.Allocator, opts: Options) !Context {
         var lib = try Loader.open();
         errdefer lib.close();
@@ -342,6 +353,7 @@ pub const Context = struct {
         };
     }
 
+    /// Close the device, the instance and the loader. Every object made from it must be gone.
     pub fn deinit(self: *Context) void {
         self.vkd.destroyDevice(self.device, null);
         if (self.messenger != .null)
@@ -351,6 +363,7 @@ pub const Context = struct {
         self.* = undefined;
     }
 
+    /// The driver's name for this GPU.
     pub fn deviceName(self: *const Context) []const u8 {
         return std.mem.sliceTo(&self.props.device_name, 0);
     }
@@ -418,6 +431,8 @@ pub const Buffer = struct {
     /// Non-null when the memory is host-visible.
     mapped: ?[*]u8,
 
+    /// A buffer of `size` bytes for `usage`, in memory that has every `required` property and,
+    /// where the driver offers it, the `preferred` ones too.
     pub fn init(
         ctx: *const Context,
         size: vk.DeviceSize,
@@ -448,6 +463,7 @@ pub const Buffer = struct {
         return .{ .handle = handle, .memory = memory, .size = size, .mapped = mapped };
     }
 
+    /// Free the buffer and its memory (unmapping it if mapped).
     pub fn deinit(self: *Buffer, ctx: *const Context) void {
         if (self.mapped != null) ctx.vkd.unmapMemory(ctx.device, self.memory);
         ctx.vkd.destroyBuffer(ctx.device, self.handle, null);
@@ -487,8 +503,11 @@ pub const ComputePipeline = struct {
     binding_count: u32,
     push_size: u32,
 
+    /// The most bindings per set.
     pub const max_bindings = 16;
+    /// The most descriptor sets per pipeline.
     pub const max_sets = 4;
+    /// The most specialization constants (`Extra.spec`).
     pub const max_spec = 16;
 
     /// Shorthand: `binding_count` storage buffers, one set.
@@ -499,6 +518,7 @@ pub const ComputePipeline = struct {
         return initWith(ctx, spirv, all_buffers[0..binding_count], push_size, 1);
     }
 
+    /// Choices beyond the bindings, for `initExtra`.
     pub const Extra = struct {
         /// Pin the subgroup width (e.g. 64) and require full subgroups, for shaders that
         /// depend on how many subgroups a workgroup has. 0 leaves it to the driver.
@@ -510,10 +530,14 @@ pub const ComputePipeline = struct {
         capture_statistics: bool = false,
     };
 
+    /// A pipeline with `kinds` bindings in each of `set_count` descriptor sets and `push_size`
+    /// bytes of push constants; no extras.
     pub fn initWith(ctx: *const Context, spirv: []align(4) const u8, kinds: []const vk.DescriptorType, push_size: u32, set_count: u32) !ComputePipeline {
         return initExtra(ctx, spirv, kinds, push_size, set_count, .{});
     }
 
+    /// As `initWith`, with the choices in `extra` (subgroup width, specialization constants,
+    /// compile statistics).
     pub fn initExtra(ctx: *const Context, spirv: []align(4) const u8, kinds: []const vk.DescriptorType, push_size: u32, set_count: u32, extra: Extra) !ComputePipeline {
         std.debug.assert(kinds.len <= max_bindings and set_count >= 1 and set_count <= max_sets);
         const vkd = ctx.vkd;
@@ -618,6 +642,7 @@ pub const ComputePipeline = struct {
         };
     }
 
+    /// Destroy the pipeline, its layout, descriptor sets and pool.
     pub fn deinit(self: *ComputePipeline, ctx: *const Context) void {
         const vkd = ctx.vkd;
         vkd.destroyDescriptorPool(ctx.device, self.pool, null); // frees the sets too
@@ -706,6 +731,7 @@ pub const ComputePipeline = struct {
         self.dispatchSet(ctx, cmd, 0, push, groups);
     }
 
+    /// As `dispatch`, binding descriptor set `set` instead of set 0.
     pub fn dispatchSet(self: *const ComputePipeline, ctx: *const Context, cmd: vk.CommandBuffer, set: u32, push: ?*const anyopaque, groups: [3]u32) void {
         const vkd = ctx.vkd;
         vkd.cmdBindPipeline(cmd, .compute, self.pipeline);
@@ -725,6 +751,7 @@ pub const Image = struct {
     width: u32,
     height: u32,
 
+    /// A `width` x `height` image of `format` in device-local memory, with a view of all of it.
     pub fn init(ctx: *const Context, width: u32, height: u32, format: vk.Format, usage: vk.ImageUsageFlags) !Image {
         const vkd = ctx.vkd;
         const handle = try vkd.createImage(ctx.device, &.{
@@ -757,6 +784,7 @@ pub const Image = struct {
         return .{ .handle = handle, .memory = memory, .view = view, .format = format, .width = width, .height = height };
     }
 
+    /// Destroy the view and the image and free its memory.
     pub fn deinit(self: *Image, ctx: *const Context) void {
         ctx.vkd.destroyImageView(ctx.device, self.view, null);
         ctx.vkd.destroyImage(ctx.device, self.handle, null);
@@ -764,6 +792,7 @@ pub const Image = struct {
         self.* = undefined;
     }
 
+    /// The whole image: its colour aspect, one mip level, one layer.
     pub const color_range: vk.ImageSubresourceRange = .{
         .aspect_mask = .{ .color = true },
         .base_mip_level = 0,
@@ -804,6 +833,7 @@ pub const Image = struct {
         ctx.vkd.cmdCopyBufferToImage(cmd, src, self.handle, .transfer_dst_optimal, &.{self.wholeCopy()});
     }
 
+    /// Record a copy of the whole image into a tightly packed buffer.
     pub fn copyToBuffer(self: *const Image, ctx: *const Context, cmd: vk.CommandBuffer, dst: vk.Buffer) void {
         ctx.vkd.cmdCopyImageToBuffer(cmd, self.handle, .transfer_src_optimal, dst, &.{self.wholeCopy()});
     }
@@ -826,6 +856,7 @@ pub const Commands = struct {
     cmd: vk.CommandBuffer,
     fence: vk.Fence,
 
+    /// A command pool on the compute queue's family, one command buffer and its fence.
     pub fn init(ctx: *const Context) !Commands {
         const vkd = ctx.vkd;
         const pool = try vkd.createCommandPool(ctx.device, &.{
@@ -843,12 +874,14 @@ pub const Commands = struct {
         return .{ .pool = pool, .cmd = cmd, .fence = fence };
     }
 
+    /// Destroy the fence and the pool (and with it the command buffer).
     pub fn deinit(self: *Commands, ctx: *const Context) void {
         ctx.vkd.destroyFence(ctx.device, self.fence, null);
         ctx.vkd.destroyCommandPool(ctx.device, self.pool, null); // frees the command buffer
         self.* = undefined;
     }
 
+    /// Start recording, for a buffer submitted once.
     pub fn begin(self: *const Commands, ctx: *const Context) !void {
         try ctx.vkd.resetCommandBuffer(self.cmd, .{});
         try ctx.vkd.beginCommandBuffer(self.cmd, &.{ .flags = .{ .one_time_submit = true } });
@@ -866,6 +899,8 @@ pub const Commands = struct {
         try self.resubmit(ctx, .block);
     }
 
+    /// How the CPU waits for the GPU to finish: sleep on the fence, poll it, or poll a short
+    /// while and then sleep.
     pub const Wait = enum { block, spin, hybrid };
     const spin_limit_ns = 10 * std.time.ns_per_s;
     /// `hybrid` polls this long, then sleeps: short jobs finish while it polls (no wake-up
@@ -936,11 +971,13 @@ pub const Timestamps = struct {
     count: u32,
     period_ns: f64,
 
+    /// A query pool of `count` timestamps.
     pub fn init(ctx: *const Context, count: u32) !Timestamps {
         const pool = try ctx.vkd.createQueryPool(ctx.device, &.{ .query_type = .timestamp, .query_count = count }, null);
         return .{ .pool = pool, .count = count, .period_ns = ctx.props.limits.timestamp_period };
     }
 
+    /// Destroy the query pool.
     pub fn deinit(self: *Timestamps, ctx: *const Context) void {
         ctx.vkd.destroyQueryPool(ctx.device, self.pool, null);
         self.* = undefined;
@@ -951,6 +988,7 @@ pub const Timestamps = struct {
         ctx.vkd.cmdResetQueryPool(cmd, self.pool, 0, self.count);
     }
 
+    /// Record timestamp `index`, taken when all earlier commands have finished.
     pub fn write(self: *const Timestamps, ctx: *const Context, cmd: vk.CommandBuffer, index: u32) void {
         ctx.vkd.cmdWriteTimestamp2(cmd, .{ .all_commands = true }, self.pool, index);
     }
@@ -994,6 +1032,8 @@ pub const Calibration = struct {
     /// Valid bits of the GPU tick counter (Context.timestamp_bits).
     bits: u32 = 64,
 
+    /// The extension calibration needs (VK_KHR_calibrated_timestamps); name it in
+    /// `Options.optional_extensions`.
     pub const extension = vk.device_extensions.khr_calibrated_timestamps.name;
     /// The CPU clock `host.nowNs` reads: QueryPerformanceCounter on Windows, CLOCK_MONOTONIC on
     /// Linux.
@@ -1020,6 +1060,7 @@ pub const Calibration = struct {
         return device and cpu;
     }
 
+    /// Read the GPU tick counter and the CPU clock together, now. Check `available` first.
     pub fn take(ctx: *const Context) !Calibration {
         const infos = [_]vk.CalibratedTimestampInfoKHR{ .{ .time_domain = .device_khr }, .{ .time_domain = cpu_domain } };
         var stamps: [2]u64 = undefined;
@@ -1083,6 +1124,7 @@ pub const BareInstance = struct {
     vki: vk.InstanceWrapper,
     instance: vk.Instance,
 
+    /// Open the loader and an instance without layers.
     pub fn init() !BareInstance {
         var lib = try Loader.open();
         errdefer lib.close();
@@ -1100,6 +1142,7 @@ pub const BareInstance = struct {
         return .{ .lib = lib, .vki = vk.InstanceWrapper.load(instance, get_proc), .instance = instance };
     }
 
+    /// Destroy the instance and close the loader.
     pub fn deinit(self: *BareInstance) void {
         self.vki.destroyInstance(self.instance, null);
         self.lib.close();
