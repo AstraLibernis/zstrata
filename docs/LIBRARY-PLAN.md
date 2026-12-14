@@ -80,7 +80,7 @@ zstrata downloads **vulkan-zig** (a generator of Zig bindings, from a third part
 | L2 | **(done 2026-12-14)** **The library's own shape.** `lib/` (Q2) with its own `build.zig` and `build.zig.zon` that need nothing outside it: the pinned Vulkan bindings (Q4), no downloads. Exported names reviewed once, each with a doc comment; the measuring program imports the library through the same door as any user. Version 0.3.0 | Builds and tests pass with the network off; Windows cross-compile passes; the measuring program's numbers unchanged against a run before L2 |
 | L3 | **(done 2026-12-14)** **The single home filled.** zarbor's pool form (its 2026-12-14 measurement) replaces or merges into zstrata's; zarbor's radix sort (`sortHigh32`) joins zstrata's sorts. The sorts are measured against each other on the callers' real jobs (zarbor's D3 P3, moved here), and the fastest per job kept. The pool tests of both come along | Every sort's output equal to `std.mem.sort`'s in tests; a planted break in each kept sort caught; measurements written down with spread and the noise floor |
 | L4 | **(done 2026-12-14)** **The way in.** Fold (Q1): one command copies `lib/` from `main` (core and all machine folders) into a project with a stamp file (zstrata commit, version, sha256 per file), and one check, run by the project's own build, says "same as 0.3.0", "edited here" or "behind". | Folding into an empty scratch project works; a planted edit and an older copy are each reported |
-| L5 | **Every user switches, one at a time, each by its own checks.** zarbor (its `src/base/` pool and radix go; zarbor's own tests, golden, identical-output check); zstrata-bench; zig-vs-python (its hand copies replaced); zpack (its own GPU layer replaced, or kept with a stated reason); zephem's bench tool | No project downloads zstrata or keeps an unstamped copy; each project's checks pass and its outputs are unchanged |
+| L5 | **(done 2026-12-14)** **Every user switches, one at a time, each by its own checks.** zarbor (its `src/base/` pool and radix go; zarbor's own tests, golden, identical-output check); zstrata-bench; zig-vs-python (its hand copies replaced); zpack (its own GPU layer replaced, or kept with a stated reason); zephem's bench tool | No project downloads zstrata or keeps an unstamped copy; each project's checks pass and its outputs are unchanged |
 | L6 | **Written down and guarded.** zstrata's README: how to take the library in and what each piece promises. Each user's rules check (zarbor has one) refuses any new outside link other than the zstrata library | A planted extra link fails the rules check in each user |
 
 ## L0 inventory (read 2026-12-14)
@@ -270,7 +270,7 @@ and their heads kept as tags `line/linux`, `line/linux-parity`, `line/windows`,
   refused. Library 21/21 (a STAMP format test added), measure/linux 73/73, Windows suite 39/41
   (2 skipped, as before) and its cross-compile.
 
-## L5 progress (2026-12-14)
+## L5 result (2026-12-14)
 
 - **zarbor: switched** (zarbor a1b922d). The library is folded into `src/vendor/zstrata`
   (from a6becf9) and is zarbor's base module `zstrata`; zarbor's own `pool` and `radix`, their
@@ -295,8 +295,27 @@ and their heads kept as tags `line/linux`, `line/linux-parity`, `line/windows`,
 - **zephem's bench tool: path updated** (zephem 885c467). It runs zstrata's runtimer, a
   measuring program (not the library), now at `measure/windows/zig-out/bin`. Runs only on
   Windows; on Linux it compiles and names the new path.
-- **Left: zstrata-bench.** Its `main` (Windows) and `linux-parity` lines differ in shared code
-  (an aligned allocator in all 20 jobs, S6), so where the switch lands is the owner's call.
+- **zstrata-bench: one main, then switched** (owner: one main). `linux-parity` merged into
+  `main` (zstrata-bench d8d3849; results and maps were already one folder per machine; the
+  Windows results stay as recorded and the next Windows run measures the new shared code), old
+  heads kept as tags `line/linux-parity`, `line/windows`, the branch deleted. Then the library
+  folded in as a path dependency in place of the 0.2.0 download (6f78de1), no code change.
+  Against a75ee6b: test 88/88, the reference answers of all 26 jobs at n = 4096
+  byte-identical.
+- **Found on the way and fixed in zstrata (49beea5, 6263bd1):** `log.note` dropped notes when a
+  program set no sink, so zstrata-bench's tests lost six "validation layer not found" warnings
+  they used to print. Notes now go to stderr unless a program sets `sink` (null drops them);
+  the measuring programs set their own. `pool.zig` uses `builtin.mode.runtimeSafety()` in place
+  of a deprecated std name. `zig build` of measure/windows on Linux failed linking the
+  Windows-only cpu-counters (older than today); it now stays out of a non-Windows install, its
+  tests still run. All three copies refolded to 49beea5 and rechecked (zarbor's full set and
+  verify.sh IDENTICAL, zpack's tests and outputs, zstrata-bench's tests and answers).
+- **zarbor's rules** (rule 3, no data in git) refused the copy's STAMP, licence texts and
+  `vk.xml` once committed; a folder with a tracked STAMP now holds what the STAMP lists (the
+  stamp check guards those bytes), anything else is judged as before (a planted CSV refused).
+  zarbor 249a6e7.
+- **Done-check:** no project's `build.zig.zon` names zstrata's repository; the three copies
+  (zarbor, zpack, zstrata-bench) are stamped 0.3.0 at 49beea5 and their builds check them.
 
 ## Not in this plan
 
