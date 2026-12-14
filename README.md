@@ -14,7 +14,7 @@ lib/                 the library (its own build.zig; modules `zstrata` and `gpu`
   linux/  windows/   what only one OS needs; every other file is the same on all machines
 measure/linux/       the Linux line's measuring program (cpu, link, gpu, cross; survey)
 measure/windows/     the Windows suite (map, gpu, fit, calib, cpu-counters, runtimer, fitlib)
-docs/                the library plan (LIBRARY-PLAN.md); docs/ci holds a workflow not yet active
+docs/                docs/archive: finished plans (LIBRARY-PLAN.md); docs/ci: a workflow not yet active
 ```
 
 Machine differences live in folders on `main`, not in branches. The old per-machine branches
@@ -23,25 +23,16 @@ were merged here on 2026-12-14; their last heads are kept as the tags `line/linu
 
 ## The library
 
+What each piece promises, how a project takes it in (a folded copy with a STAMP its build
+checks) and how to update a copy: [`lib/README.md`](lib/README.md), which travels with every
+copy. Projects holding a copy today: zarbor, zpack, zstrata-bench (each in `src/vendor/zstrata`).
+
 ```sh
 cd lib
 zig build test-cpu                   # the `zstrata` module's tests, no GPU needed
 zig build test                       # all of them; the GPU tests need a Vulkan device
+zig build fold -- DEST               # copy the library into a project, with its STAMP
 ```
-
-- `Pool`: the thread pool (`parallelFor` over a range; one submitter at a time).
-- `sort`: radix sorts for unsigned integers, floats, and row indices ordered by a float column.
-- `simd`: the vector width for the CPU being built for, and a multiply-add fused only where
-  the CPU has the instruction.
-- `mem`: big page-aligned buffers, on 2 MiB pages on Linux.
-- `host`: clock, thread CPU time, pinning, sleep, core topology, page faults, throttling.
-- `cpuid`: CPUID and its cache list.
-- `log`: the library's notes. Silent unless the program sets `zstrata.log.sink`.
-- `gpu` (separate module): the Vulkan layer, on the pinned and read bindings in
-  `lib/vulkan/` (see its README). Building the library downloads nothing.
-
-How other projects take the library in is being settled in `docs/LIBRARY-PLAN.md` (a stamped
-copy of `lib/`, phase L4). Until then, existing users keep their pinned versions.
 
 ## The measuring programs
 
@@ -51,14 +42,17 @@ example `cd measure/linux && zig build run -Doptimize=ReleaseFast -- cpu`.
 
 ## Licence
 
-The library (`lib/`) is LGPL-3.0-or-later (`COPYING.LESSER`), so other libraries can build on
-it. The measuring programs are GPL-3.0-or-later (`COPYING`), except files whose header says
+The library (`lib/`) is LGPL-3.0-or-later (`COPYING.LESSER`, with a copy of both licence
+texts inside `lib/` so they travel with every fold), so other libraries can build on it. The measuring programs are GPL-3.0-or-later (`COPYING`), except files whose header says
 LGPL. Each file's header says which applies.
 
 ## Versions
 
-- **0.3.0** (in progress, 2026-12-14): one `main`; the library in `lib/` with OS folders;
-  the pool's and the radix sort's fixes from the Linux line now apply to every machine.
+- **0.3.0** (2026-12-14): one `main`; the library in `lib/` with OS folders, needing nothing
+  outside it (pinned Vulkan bindings); the pool's and the radix sort's fixes from the Linux line
+  apply to every machine; `radix` skips a digit every item shares and takes over zarbor's AUC
+  and profile sorts (`f32Key`); folding (`zig build fold`, STAMP, `addStampCheck`); notes go to
+  stderr unless the program sets `log.sink`. The plan: `docs/archive/LIBRARY-PLAN.md`.
 - **0.2.0** (2026-11-25): `report.progress` defaults to off in any test build; the Vulkan
   loader's notes are dropped unless `gpu.show_loader_notes` is set.
 - **0.1.0** (2026-11-19): the hardware map plus the library module (`Pool`, `simd`, `sort`).

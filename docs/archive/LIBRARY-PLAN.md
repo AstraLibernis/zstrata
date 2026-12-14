@@ -81,7 +81,7 @@ zstrata downloads **vulkan-zig** (a generator of Zig bindings, from a third part
 | L3 | **(done 2026-12-14)** **The single home filled.** zarbor's pool form (its 2026-12-14 measurement) replaces or merges into zstrata's; zarbor's radix sort (`sortHigh32`) joins zstrata's sorts. The sorts are measured against each other on the callers' real jobs (zarbor's D3 P3, moved here), and the fastest per job kept. The pool tests of both come along | Every sort's output equal to `std.mem.sort`'s in tests; a planted break in each kept sort caught; measurements written down with spread and the noise floor |
 | L4 | **(done 2026-12-14)** **The way in.** Fold (Q1): one command copies `lib/` from `main` (core and all machine folders) into a project with a stamp file (zstrata commit, version, sha256 per file), and one check, run by the project's own build, says "same as 0.3.0", "edited here" or "behind". | Folding into an empty scratch project works; a planted edit and an older copy are each reported |
 | L5 | **(done 2026-12-14)** **Every user switches, one at a time, each by its own checks.** zarbor (its `src/base/` pool and radix go; zarbor's own tests, golden, identical-output check); zstrata-bench; zig-vs-python (its hand copies replaced); zpack (its own GPU layer replaced, or kept with a stated reason); zephem's bench tool | No project downloads zstrata or keeps an unstamped copy; each project's checks pass and its outputs are unchanged |
-| L6 | **Written down and guarded.** zstrata's README: how to take the library in and what each piece promises. Each user's rules check (zarbor has one) refuses any new outside link other than the zstrata library | A planted extra link fails the rules check in each user |
+| L6 | **(done 2026-12-14, docs only: owner)** **Written down and guarded.** zstrata's README: how to take the library in and what each piece promises. Each user's rules check (zarbor has one) refuses any new outside link other than the zstrata library | A planted extra link fails the rules check in each user |
 
 ## L0 inventory (read 2026-12-14)
 
@@ -316,6 +316,18 @@ and their heads kept as tags `line/linux`, `line/linux-parity`, `line/windows`,
   zarbor 249a6e7.
 - **Done-check:** no project's `build.zig.zon` names zstrata's repository; the three copies
   (zarbor, zpack, zstrata-bench) are stamped 0.3.0 at 49beea5 and their builds check them.
+
+## L6 result (2026-12-14)
+
+- **Owner, 2026-12-14:** documents only; no new rules checks in the other projects. zarbor's
+  existing rules check stays as it is (since L5 it accepts what a folded copy's STAMP lists).
+- `lib/README.md`, which travels with every copy: what each piece promises, how to take the
+  library in (fold, `addStampCheck` or `addStampCheckDir`), what the check says, how to update a
+  copy. `lib/COPYING` and `lib/COPYING.LESSER`: the licence texts travel with the code (before,
+  a copy carried only the LGPL headers).
+- zstrata's README points to it, lists the projects holding a copy, and records version 0.3.0
+  (tag `v0.3.0`); every copy refolded at that tag.
+- This plan is finished and moved to `docs/archive/`.
 
 ## Not in this plan
 
