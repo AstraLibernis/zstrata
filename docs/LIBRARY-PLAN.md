@@ -281,7 +281,22 @@ and their heads kept as tags `line/linux`, `line/linux-parity`, `line/windows`,
   skipped, as before), neurons-capability 14/14, neurons-experiments, audit-test and check
   (zarbor's rules included) pass; verify.sh IDENTICAL (audit reports, neurons scores, error
   map, predictions, SHAP, weights, features).
-- Left: zstrata-bench, zig-vs-python, zpack, zephem's bench tool.
+- **zig-vs-python: retired** (owner, 2026-12-14). README marked retired, the GitHub repository
+  archived (read only), the clone moved to `~/workspace/archive/`. Its hand copies of the pool
+  and GPU layer go with it; nothing else used it.
+- **zpack: switched** (zpack 5caaef3). zstrata's GPU layer has every name zpack's own
+  `src/gpu.zig` had (it grew from it), so that file is gone and the layer comes from the folded
+  copy (`src/vendor/zstrata`, a path dependency, `addStampCheck`); vulkan-zig and the Vulkan
+  headers are no longer downloaded. Its one program-side helper (`useLocalStack`) moved to
+  `src/local_stack.zig`. Against 99653cd: test 65/65 (its one GPU-layer test is zstrata's),
+  test-tsan 3/3, `lattice 10-40` byte-identical, `recipe-gpu 50-52 --seed 7` identical apart
+  from time, temperature and submit count (which differs between runs of the old build too); a
+  planted edit in the copy failed the build.
+- **zephem's bench tool: path updated** (zephem 885c467). It runs zstrata's runtimer, a
+  measuring program (not the library), now at `measure/windows/zig-out/bin`. Runs only on
+  Windows; on Linux it compiles and names the new path.
+- **Left: zstrata-bench.** Its `main` (Windows) and `linux-parity` lines differ in shared code
+  (an aligned allocator in all 20 jobs, S6), so where the switch lands is the owner's call.
 
 ## Not in this plan
 
