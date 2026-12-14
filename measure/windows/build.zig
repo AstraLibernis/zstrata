@@ -52,7 +52,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{.{ .name = "zstrata", .module = lib }},
     });
-    module(b, "map", "The CPU and memory layers, the survey and the check", map_mod, test_step);
+    module(b, "map", "The CPU and memory layers, the survey and the check", map_mod, test_step, false);
 
     // ---- fit: where each cache really ends, and how to partition data to fit. Exported as
     // the `fit` module for Zig programs; everything else uses fit.dll (fitlib below).
@@ -62,7 +62,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{.{ .name = "suite", .module = suite }}, // the shared chase, clock, pinning
     });
-    module(b, "fit", "Cache edges (0.7 s check, saved per machine) and partition plans", fit_mod, test_step);
+    module(b, "fit", "Cache edges (0.7 s check, saved per machine) and partition plans", fit_mod, test_step, false);
 
     // ---- fitlib: fit.dll, the experiments' byproduct, for every other language (C ABI,
     // fitlib/fit.h). `zig build fitlib` copies fit.dll, fit.lib and fit.pdb to fitlib/bin,
@@ -86,7 +86,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .imports = &.{.{ .name = "core", .module = core }},
-    }), test_step);
+    }), test_step, true);
 
     // ---- calib: known loads (spin, hold, L3 and RAM chases) that every instrument must read
     // correctly before its numbers are trusted.
@@ -95,7 +95,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .imports = &.{.{ .name = "suite", .module = suite }}, // the shared chase
-    }), test_step);
+    }), test_step, false);
 
     // ---- runtimer (formerly jobrun): a whole process tree in a Windows job object (time, CPU, memory, I/O, page
     // faults, a 100 ms timeline of cores, clock, memory and GPU). C#, because .NET reaches the
@@ -157,11 +157,14 @@ pub fn build(b: *std.Build) void {
 
 /// One Zig module of the suite: `zig build <name>` builds and installs `zstrata-<name>` only;
 /// `zig build run-<name> -- args` runs it; its tests join `zig build test`.
-fn module(b: *std.Build, name: []const u8, about: []const u8, root: *std.Build.Module, test_step: *std.Build.Step) void {
+/// A program of the suite: `zig build NAME`, `zig build run-NAME`, its tests in `test`, and in
+/// the default install unless it calls Windows itself (`windows_only`) and the target is not
+/// Windows (its tests still run there).
+fn module(b: *std.Build, name: []const u8, about: []const u8, root: *std.Build.Module, test_step: *std.Build.Step, windows_only: bool) void {
     const exe = b.addExecutable(.{ .name = b.fmt("zstrata-{s}", .{name}), .root_module = root });
     const install = b.addInstallArtifact(exe, .{});
     b.step(name, b.fmt("Build zstrata-{s}: {s}", .{ name, about })).dependOn(&install.step);
-    b.getInstallStep().dependOn(&install.step);
+    if (!windows_only or root.resolved_target.?.result.os.tag == .windows) b.getInstallStep().dependOn(&install.step);
     const run = b.addRunArtifact(exe);
     run.step.dependOn(&install.step);
     run.addPassthruArgs();
