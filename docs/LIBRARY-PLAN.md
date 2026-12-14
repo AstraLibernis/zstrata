@@ -79,7 +79,7 @@ zstrata downloads **vulkan-zig** (a generator of Zig bindings, from a third part
 | L1 | **(done 2026-12-14)** **One line, machine folders** (Q3). Everything comes to `main`. Library files are split: the shared core (newest version of each file) in `lib/`, each machine's own code in its folder (`windows/`, `linux/`, `iris-xe/`), taken from that machine's branch unchanged where possible. Each line's measurement work lands in its own folder too. Old branch heads become read-only tags, then the branches are deleted | One `main`; no machine-specific code in a core file (each OS/device choice points into a machine folder); library tests pass on Linux; the Windows build compiles (cross-compile from Linux); the measuring program runs; no other branch left |
 | L2 | **(done 2026-12-14)** **The library's own shape.** `lib/` (Q2) with its own `build.zig` and `build.zig.zon` that need nothing outside it: the pinned Vulkan bindings (Q4), no downloads. Exported names reviewed once, each with a doc comment; the measuring program imports the library through the same door as any user. Version 0.3.0 | Builds and tests pass with the network off; Windows cross-compile passes; the measuring program's numbers unchanged against a run before L2 |
 | L3 | **(done 2026-12-14)** **The single home filled.** zarbor's pool form (its 2026-12-14 measurement) replaces or merges into zstrata's; zarbor's radix sort (`sortHigh32`) joins zstrata's sorts. The sorts are measured against each other on the callers' real jobs (zarbor's D3 P3, moved here), and the fastest per job kept. The pool tests of both come along | Every sort's output equal to `std.mem.sort`'s in tests; a planted break in each kept sort caught; measurements written down with spread and the noise floor |
-| L4 | **The way in.** Fold (Q1): one command copies `lib/` from `main` (core and all machine folders) into a project with a stamp file (zstrata commit, version, sha256 per file), and one check, run by the project's own build, says "same as 0.3.0", "edited here" or "behind". | Folding into an empty scratch project works; a planted edit and an older copy are each reported |
+| L4 | **(done 2026-12-14)** **The way in.** Fold (Q1): one command copies `lib/` from `main` (core and all machine folders) into a project with a stamp file (zstrata commit, version, sha256 per file), and one check, run by the project's own build, says "same as 0.3.0", "edited here" or "behind". | Folding into an empty scratch project works; a planted edit and an older copy are each reported |
 | L5 | **Every user switches, one at a time, each by its own checks.** zarbor (its `src/base/` pool and radix go; zarbor's own tests, golden, identical-output check); zstrata-bench; zig-vs-python (its hand copies replaced); zpack (its own GPU layer replaced, or kept with a stated reason); zephem's bench tool | No project downloads zstrata or keeps an unstamped copy; each project's checks pass and its outputs are unchanged |
 | L6 | **Written down and guarded.** zstrata's README: how to take the library in and what each piece promises. Each user's rules check (zarbor has one) refuses any new outside link other than the zstrata library | A planted extra link fails the rules check in each user |
 
@@ -243,6 +243,32 @@ and their heads kept as tags `line/linux`, `line/linux-parity`, `line/windows`,
   Windows suite 39/41 (2 skipped, as before) and its cross-compile. Planted breaks, each caught
   by the tests: skipping a digit shared by all but one item; the old odd-pass copy-back with
   skipping on; `f32Key` without the zero fold.
+
+## L4 result (2026-12-14)
+
+- **The way in.** `lib/stamp.zig`, built for the machine running the build:
+  `zig build fold -- DEST` (run in zstrata's `lib/`) copies the files git tracks in `lib/` to
+  DEST and writes `DEST/STAMP` (version from `build.zig.zon`, the zstrata commit, where that
+  `lib/` was relative to the copy, and a sha256 per file). The check travels inside every copy:
+  a project adds `@import("zstrata").addStampCheck(b, zdep)` to its build, which runs
+  `stamp check` on the copy at every build.
+- **What the check says:** "same as 0.3.0 (zstrata COMMIT)"; "edited here", listing each file
+  changed, missing or added (the build fails); "behind" when the zstrata it came from is still
+  beside the project and its `lib/` files differ from the stamp (a notice; the build goes on,
+  so a project builds offline and alone). With no zstrata beside it, it says "same" and that
+  newer was not checked. A commit in zstrata outside `lib/` does not make a copy behind: the
+  files are compared, not the commit.
+- **Fold refuses** when zstrata's `lib/` has uncommitted changes (the stamp must name the code
+  it holds), when DEST holds files but no STAMP, and when DEST is an earlier fold that was
+  edited (the edits would be lost).
+- **Checks, in a scratch project folded from an empty start:** it builds and runs (a radix sort
+  from the copy), the check says same; a planted edit, an added file and a removed file are each
+  listed and fail the build; refolding over that edited copy is refused; a commit to
+  zstrata's `lib/` (removed afterwards) makes the copy read behind, exit 0; the project moved
+  to where no zstrata is beside it reads same, newer not checked; the project cross-compiles
+  for Windows with the check running on Linux; folding onto a foreign non-empty folder is
+  refused. Library 21/21 (a STAMP format test added), measure/linux 73/73, Windows suite 39/41
+  (2 skipped, as before) and its cross-compile.
 
 ## Not in this plan
 

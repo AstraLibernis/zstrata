@@ -7,6 +7,12 @@
 //!
 //!     zig build test        the library's tests (`gpu`'s need a Vulkan device)
 //!     zig build test-cpu    only the `zstrata` module's tests (no GPU needed)
+//!     zig build fold -- DEST    copy this folder into a project, with a STAMP (stamp.zig)
+//!
+//! A project with a folded copy runs the stamp check from its own build.zig:
+//!
+//!     const zdep = b.dependency("zstrata", .{ .target = target, .optimize = optimize });
+//!     b.getInstallStep().dependOn(@import("zstrata").addStampCheck(b, zdep));
 //!
 //! It needs nothing outside this folder: the Vulkan bindings are the pinned, read copy in
 //! vulkan/ (see vulkan/README.md), so a build downloads nothing.
@@ -45,4 +51,25 @@ pub fn build(b: *std.Build) void {
         .imports = &.{ .{ .name = "vulkan", .module = vulkan }, .{ .name = "zstrata", .module = lib } },
     });
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = gpu })).step);
+
+    // Folding (stamp.zig): built for the machine that runs the build, whatever the target.
+    const stamp_mod = b.createModule(.{ .root_source_file = b.path("stamp.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    const stamp = b.addExecutable(.{ .name = "stamp", .root_module = stamp_mod });
+    b.installArtifact(stamp);
+    const fold = b.addRunArtifact(stamp);
+    fold.setCwd(b.path("."));
+    fold.addArg("fold");
+    fold.addPassthruArgs();
+    b.step("fold", "Copy this folder into a project with a STAMP: zig build fold -- DEST").dependOn(&fold.step);
+    lib_tests.step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = stamp_mod })).step);
+}
+
+/// The stamp check for a project that holds a folded copy of this library as dependency `dep`:
+/// fails when the copy was edited, notes when zstrata's lib/ has moved on (stamp.zig).
+pub fn addStampCheck(b: *std.Build, dep: *std.Build.Dependency) *std.Build.Step {
+    const run = b.addRunArtifact(dep.artifact("stamp"));
+    run.addArg("check");
+    run.addDirectoryArg(dep.path("."));
+    run.has_side_effects = true;
+    return &run.step;
 }
