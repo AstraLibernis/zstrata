@@ -1,0 +1,8 @@
+.{
+    .name = .zstrata,
+    .version = "0.3.0",
+    .dependencies = .{},
+    .minimum_zig_version = "0.17.0",
+    .paths = .{ "build.zig", "build.zig.zon", "src", "COPYING", "COPYING.LESSER" },
+    .fingerprint = 0xad554d477529c6d5,
+}

@@ -1,0 +1,21 @@
+# NOT ACTIVE HERE: GitHub runs workflows only from .github/workflows/. Move this file there
+# (the sandbox account's token may not push workflow files).
+# The library's tests (the `zstrata` module: pool, simd, sort, mem) on Linux and Windows.
+# No GPU here, so the measuring program and the `gpu` module are not built.
+name: test-lib
+on:
+  push:
+  pull_request:
+jobs:
+  test-lib:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - run: zig build test-lib -Dlib-only=true --summary all
