@@ -27,6 +27,7 @@ pub fn radix(
     scratch: []T,
 ) void {
     std.debug.assert(scratch.len == items.len);
+    if (items.len < 2) return;
     const passes = (key_bits + digit_bits - 1) / digit_bits;
     const buckets = 1 << digit_bits;
 
@@ -39,7 +40,9 @@ pub fn radix(
 
     var src = items;
     var dst = scratch;
-    inline for (0..passes) |p| {
+    inline for (0..passes) |p| pass: {
+        // A digit every item shares would move nothing: skip its pass.
+        if (counts[p][@intCast(((items[0] >> shift) >> (p * digit_bits)) & digitMask(digit_bits, key_bits, p))] == items.len) break :pass;
         // Counts become each bucket's first position.
         var at: usize = 0;
         for (&counts[p]) |*c| {
@@ -54,8 +57,8 @@ pub fn radix(
         }
         std.mem.swap([]T, &src, &dst);
     }
-    // After an odd number of passes the sorted data sits in `scratch`.
-    if (passes % 2 == 1) @memcpy(items, scratch);
+    // After an odd number of passes made the sorted data sits in `scratch`.
+    if (src.ptr != items.ptr) @memcpy(items, src);
 }
 
 /// The mask for digit `p`: `digit_bits` bits, except that the top digit holds only the key bits
@@ -180,6 +183,48 @@ pub fn floatIndex(comptime F: type, gpa: std.mem.Allocator, values: []const F, i
         }
     }
     for (a, idx) |r, *i| i.* = r.i;
+}
+
+/// An f32 as a u32 whose unsigned order is the float order, with -0 and +0 sharing one key (they
+/// compare equal under `<` and `==`), for jobs where equal floats must tie, such as an AUC. NaN has
+/// no place in that order: callers skip it or accept that it groups by bit pattern. (From zarbor's
+/// base `radix`, 2026-12-14.)
+pub fn f32Key(x: f32) u32 {
+    const bits: u32 = @bitCast(if (x == 0) @as(f32, 0) else x);
+    return if (bits >> 31 == 1) ~bits else bits | 0x8000_0000;
+}
+
+/// Sorts `src` by the high 32 bits of each item (a key such as `f32Key(x) << 32`, with a 32-bit
+/// payload below), using `dst` (same length) as the second buffer; returns whichever of the two
+/// holds the result. Stable. A byte that every key shares is skipped. (zarbor's base
+/// `radix.sortHigh32`, 2026-12-14.)
+pub fn sortHigh32(src_in: []u64, dst_in: []u64) []u64 {
+    std.debug.assert(src_in.len == dst_in.len);
+    const n = src_in.len;
+    var src = src_in;
+    var dst = dst_in;
+    if (n < 2) return src;
+    var shift: u6 = 32;
+    while (true) : (shift += 8) {
+        var count: [256]usize = @splat(0);
+        for (src) |v| count[@as(u8, @truncate(v >> shift))] += 1;
+        if (count[@as(u8, @truncate(src[0] >> shift))] != n) {
+            var at: usize = 0;
+            for (&count) |*c| {
+                const k = c.*;
+                c.* = at;
+                at += k;
+            }
+            for (src) |v| {
+                const b: u8 = @truncate(v >> shift);
+                dst[count[b]] = v;
+                count[b] += 1;
+            }
+            std.mem.swap([]u64, &src, &dst);
+        }
+        if (shift == 56) break;
+    }
+    return src;
 }
 
 // ---------------------------------------------------------------- tests
@@ -346,4 +391,49 @@ test "sort: floatIndex gives back every byte it borrowed, also when memory runs 
     var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
     try testing.expectError(error.OutOfMemory, floatIndex(f64, failing.allocator(), x, idx));
     for (idx, 0..) |v, i| try testing.expectEqual(@as(u32, @intCast(i)), v);
+}
+
+test "sort: sortHigh32 and radix on the high half give std.mem.sort's stable order, signed zeros included" {
+    // From zarbor's radix test (src/test/radix_test.zig, 2026-12-14), widened: both ways of
+    // sorting an `f32Key` in the high half, checked against a stable comparison sort of the
+    // same items, with the row number as payload so a lost or reordered tie shows.
+    const gpa = testing.allocator;
+    var prng: std.Random.DefaultPrng = .init(3);
+    const r = prng.random();
+    const n = 50_000;
+    const vals = try gpa.alloc(f32, n);
+    defer gpa.free(vals);
+    const want = try gpa.alloc(u64, n);
+    defer gpa.free(want);
+    const a = try gpa.alloc(u64, 2 * n);
+    defer gpa.free(a);
+    const b = try gpa.alloc(u64, 2 * n);
+    defer gpa.free(b);
+    const ByKey = struct {
+        fn less(_: void, p: u64, q: u64) bool {
+            return p >> 32 < q >> 32;
+        }
+    };
+    for (0..4) |shape| {
+        for (vals) |*v| v.* = switch (shape) {
+            0 => (r.float(f32) - 0.5) * 1e9,
+            1 => @floatFromInt(@as(i32, @intCast(r.uintLessThan(u32, 21))) - 10),
+            // Many zeros of both signs: they must tie, in arrival order.
+            2 => if (r.uintLessThan(u32, 3) == 0) (if (r.boolean()) -0.0 else 0.0) else r.float(f32) - 0.5,
+            // Already sorted.
+            else => 0,
+        };
+        if (shape == 3) {
+            for (vals, 0..) |*v, i| v.* = @floatFromInt(i);
+        }
+        for (want, vals, 0..) |*w, v, i| w.* = @as(u64, f32Key(v)) << 32 | i;
+        @memcpy(a[0..n], want);
+        @memcpy(b[0..n], want);
+        std.mem.sort(u64, want, {}, ByKey.less);
+        try testing.expectEqualSlices(u64, want, sortHigh32(a[0..n], a[n..]));
+        radix(u64, 8, 32, 32, b[0..n], b[n..]);
+        try testing.expectEqualSlices(u64, want, b[0..n]);
+        // -0 and +0 share a key.
+        try testing.expectEqual(f32Key(0.0), f32Key(-0.0));
+    }
 }

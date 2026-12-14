@@ -304,3 +304,37 @@ test "cpu pool helpers really sleep when idle and wake for the next round (1, 3,
         for (vals) |v| try testing.expectEqual(@as(u32, rounds), v);
     }
 }
+
+// From zarbor's pool tests (src/test/pool_test.zig, 2026-12-14), where they add to the ones above.
+
+test "cpu pool with one thread per core covers every index once, 50 rounds in a row" {
+    const gpa = testing.allocator;
+    const pool = try Pool.init(gpa, 0);
+    defer pool.deinit();
+    try testing.expectEqual(std.Thread.getCpuCount() catch 1, pool.workerCount());
+    const vals = try gpa.alloc(u32, 100_000);
+    defer gpa.free(vals);
+    @memset(vals, 0);
+    var ctx: Count = .{ .vals = vals };
+    for (0..50) |_| pool.parallelFor(vals.len, &ctx, Count.run, 1);
+    for (vals) |v| try testing.expectEqual(@as(u32, 50), v);
+}
+
+test "cpu pool rounds still complete after the submitter stays busy past the spin budget" {
+    // The submitter computes instead of sleeping between rounds, long enough for the helpers to
+    // give up spinning and sleep; the next round must wake them (a lost wake-up hangs here).
+    const gpa = testing.allocator;
+    const pool = try Pool.init(gpa, 4);
+    defer pool.deinit();
+    const vals = try gpa.alloc(u32, 10_000);
+    defer gpa.free(vals);
+    @memset(vals, 0);
+    var ctx: Count = .{ .vals = vals };
+    for (0..3) |_| {
+        pool.parallelFor(vals.len, &ctx, Count.run, 1);
+        var sink: u64 = 0;
+        for (0..spin_budget * 64) |i| sink +%= i;
+        std.mem.doNotOptimizeAway(sink);
+    }
+    for (vals) |v| try testing.expectEqual(@as(u32, 3), v);
+}

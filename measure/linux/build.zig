@@ -95,6 +95,17 @@ pub fn build(b: *std.Build) void {
         b.step(cmd[0], cmd[1]).dependOn(&drive.step);
     }
 
+    // The library's two sorts on zarbor's jobs, one program per way (tools/sortjobs.zig).
+    const sortjobs = b.step("sortjobs", "Build the sort comparison programs sortjobs-high32 and sortjobs-radix");
+    inline for (.{ "high32", "radix" }) |w| {
+        const opts = b.addOptions();
+        opts.addOption([]const u8, "way", w);
+        const m = b.createModule(.{ .root_source_file = b.path("tools/sortjobs.zig"), .target = target, .optimize = optimize });
+        m.addImport("zstrata", lib);
+        m.addOptions("sortway", opts);
+        sortjobs.dependOn(&b.addInstallArtifact(b.addExecutable(.{ .name = "sortjobs-" ++ w, .root_module = m }), .{}).step);
+    }
+
     const archive = b.addRunArtifact(compare_exe);
     archive.setCwd(b.path("."));
     archive.addArg("archive");
