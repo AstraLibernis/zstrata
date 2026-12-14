@@ -83,6 +83,70 @@ zstrata downloads **vulkan-zig** (a generator of Zig bindings, from a third part
 | L5 | **Every user switches, one at a time, each by its own checks.** zarbor (its `src/base/` pool and radix go; zarbor's own tests, golden, identical-output check); zstrata-bench; zig-vs-python (its hand copies replaced); zpack (its own GPU layer replaced, or kept with a stated reason); zephem's bench tool | No project downloads zstrata or keeps an unstamped copy; each project's checks pass and its outputs are unchanged |
 | L6 | **Written down and guarded.** zstrata's README: how to take the library in and what each piece promises. Each user's rules check (zarbor has one) refuses any new outside link other than the zstrata library | A planted extra link fails the rules check in each user |
 
+## L0 inventory (read 2026-12-14)
+
+Read only; nothing changed in code. Line heads: `main` 01c6b74, `linux` 91120fe, `linux-parity`
+ba08e7a, `windows` fa36d36, `windows-iris-xe` 47bde12. `linux` and `linux-parity` have the same
+`src/` and `build.zig` (the one extra commit on `linux` is outside them), so there are three
+library versions: 0.2.0 (`main`), linux's, and the two Windows lines' (built on 0.2.0, each with its
+own additions).
+
+### Per library file: the versions, what each change is for, where it goes
+
+| File | Change (line) | What it is for | Goes to |
+| --- | --- | --- | --- |
+| `cpu/pool.zig` | one-submitter check in safety builds (linux) | catches two threads, or a task, submitting to the same pool | core |
+| `cpu/pool.zig` | `epoch`/`parked` made sequentially consistent (linux) | **a real fix**: with the old orders a worker could sleep through a new job. Missing on both Windows lines | core |
+| `lib/sort.zig` | `digitMask` for a partial top digit, with a test (linux) | **a real fix**: the radix read past the key into the payload when `key_bits` is not a multiple of the digit width. Missing on both Windows lines | core |
+| `lib/simd.zig` | a doc link only (linux) | | core |
+| `lib/mem.zig` | new (linux): page-aligned big buffers, 2 MiB pages | glibc's malloc misaligns big blocks; Linux gives huge pages only on request | core file; its `madvise` part is Linux-only (`linux/`) |
+| `cpu/host.zig` | `topology`: offline CPUs skipped, ranges like `0-3,8-11` read, with a test (linux) | wrong core lists on some machines | `linux/` (it reads Linux's sysfs) |
+| `cpu/host.zig` | `pinQuiet`/`unpin` (windows) | pinning inside someone else's program (fit.dll) | `windows/`; a Linux version can follow |
+| `cpu/host.zig` | `bigAllocBytes` (windows, iris-xe, the same code) | sizes big buffers from the RAM, for the 8 GB Surface | core (it is OS-neutral) |
+| `cpu/host.zig` | `pageFaults` (windows, iris-xe, the same code) | counts page faults; both OS branches already inside | core function, each OS's half in its folder |
+| `cpu/host.zig` | `threadCpuNs` rounding (windows) | | `windows/` |
+| `lib/cpuid.zig` | new (windows) | one CPUID decoder | core (x86 test inside, not per machine) |
+| `gpu.zig` | second compute queue (`aux_queue`), `enabled()` sees required extensions, with a test (linux) | RADV's compute-only ring; `enabled()` was wrong for required ones | core |
+| `gpu.zig` | optional device features, subgroup width range, `pickIndex`/`pickReason`, `BareInstance`, `bigBufferBytes` (iris-xe) | found on the Iris Xe, but none of it is Intel-only: it asks the driver | core |
+| `gpu.zig` | timestamps that wrap below 64 bits: linux masks the difference, iris-xe sign-extends it (`tickDelta`) | **the same bug fixed twice, two ways** | core; keep `tickDelta` (it also gives the sign the calibration needs) and drop the mask |
+| `gpu.zig` | removed (windows) | the Windows line measures no GPU | nothing: `main` keeps it |
+| `lib.zig` | exports `mem` (linux); `cpuid`, `chase`, `host`, `curves` (windows) | | `mem`, `cpuid`, `host` exported; `chase`, `curves` stay with the measuring program (Q5) |
+
+So the machine folders will be small: Linux's sysfs and `madvise` code, Windows' affinity and
+cycle-time calls. Nothing found so far belongs in `iris-xe/`: its changes ask the driver and work on
+any GPU. The folder is made only if L1 finds Intel-only code.
+
+### What else L0 found
+
+- **The library imports the measuring program.** `cpu/host.zig` calls `report.note` (3 times), and
+  `gpu.zig` calls `report.note` and reads `report.progress`. L2 cuts this: the library takes an
+  optional message function from its user, and says nothing by default.
+- **The Windows lines lack the pool and sort fixes** above. They pick them up in L1 by taking the
+  core from `main`.
+- **A misplaced doc comment** (windows, iris-xe): `bigAllocBytes` was inserted between
+  `sleepMs`'s comment and `sleepMs`, so `sleepMs` lost its comment. Fixed in L1.
+- **The `windows` line has no Vulkan dependency at all** (`build.zig.zon` empty, version 0.3.0).
+  So the GPU layer has not been built for Windows since 0.2.0, except on `windows-iris-xe`.
+- **zig-vs-python's hand copies** (`heavy/zig/zstrata/`): `report.zig` is identical to zstrata
+  0.1.0 (b2a9f10, 11-19); `gpu.zig`, `cpu/host.zig` and `cpu/pool.zig` are 0.1.0 with 2, 8 and 58
+  lines changed by hand. It has neither fix above.
+- **zpack's `gpu.zig`** (766 lines) comes from the old Vulkan lab (it still names itself `zvklab`),
+  not from zstrata.
+
+### Per user: what each one calls
+
+| User | Takes | Names called (file:line) |
+| --- | --- | --- |
+| zarbor (pin `4851b71`, has both fixes) | `zstrata` | `Pool`: `init`, `deinit`, `parallelFor`, `workerCount` (neurons `src/cpu.zig:17` through `-Dpool`, `bench/pool_zstrata.zig:10`); `sort.floatIndex` (`audit/src/assoc.zig:93`); `sort.floats` (`audit/src/analyze.zig:464`) |
+| zarbor | `gpu` | `Context.init`, `Buffer.init`, `ComputePipeline.init`, `Commands.init`, `Timestamps.init`, `barrier`, `uploadOnce`, `validation_messages.load`, `vk` (neurons `src/vulkan.zig:9` and its users) |
+| zstrata-bench (pin `fbc4db7`, has both fixes) | `zstrata`, `gpu` | `Pool.parallelFor` (`src/harness.zig:9`, 19 calls); `gpu`: `Context.init`, `Buffer.init`, `ComputePipeline.init`, `Commands.init`, `barrier`, `vk` (`src/gpu_kit.zig:10`) |
+| zig-vs-python | hand copies | `cpu/host`, `cpu/pool`, `gpu`, `report` (0.1.0, see above) |
+| zpack | its own GPU layer | none of zstrata's |
+| zephem (bench tool) | a built program | `zstrata-runtimer.exe` from `windows` (measuring program, not the library) |
+
+Everything the users call exists in the merged core; no user calls anything that sits only on a
+Windows line. **L0 is done.**
+
 ## Not in this plan
 
 New library features, new measurements on the machine map, and zarbor's other work (F4, F5).
