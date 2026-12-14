@@ -14,7 +14,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const report = @import("core").report;
-const gpu = @import("gpu.zig");
+const gpu = @import("gpu");
 const cpu_probes = @import("core").cpu;
 const host = @import("core").host;
 const gpu_probes = @import("gpu/probes.zig");
@@ -62,6 +62,7 @@ fn freshMarks(gpa: std.mem.Allocator, io: std.Io, out: *std.Io.Writer, c: *cpu_p
 }
 
 pub fn main(init: std.process.Init) !void {
+    @import("zstrata").log.sink = report.noteSink;
     const gpa = init.gpa;
     const io = init.io;
     const arena = init.arena.allocator();

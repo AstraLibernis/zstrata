@@ -21,7 +21,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
-const gpu = @import("../gpu.zig");
+const gpu = @import("gpu");
 const report = @import("core").report;
 const cpu_host = @import("core").host;
 const chase = @import("core").chase;

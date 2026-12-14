@@ -15,9 +15,9 @@
 //! waits for the running job: up to ~0.2 s.
 
 const std = @import("std");
-const gpu = @import("../gpu.zig");
+const gpu = @import("gpu");
 const vk = gpu.vk;
-const host = @import("../cpu/host.zig");
+const host = @import("zstrata").host;
 
 const spin_spv align(@alignOf(u32)) = @embedFile("spin.spv").*;
 

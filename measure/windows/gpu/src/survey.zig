@@ -11,7 +11,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
-const gpu = @import("gpu.zig");
+const gpu = @import("gpu");
 const host = @import("core").host;
 const vk = gpu.vk;
 

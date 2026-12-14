@@ -9,7 +9,7 @@
 /// CSV rows, notes on stderr, medians.
 pub const report = @import("report.zig");
 /// The OS behind one interface: clock, pinning, sleep, topology, thread CPU time, throttling.
-pub const host = @import("cpu/host.zig");
+pub const host = @import("zstrata").host;
 /// What the machine reports (CPUID, SMBIOS, OS) and the settings that move a measurement.
 pub const sysinfo = @import("sysinfo.zig");
 /// The CPU probes and the disturbance check (`cpu.Check`), also the clock other parts time with.
@@ -17,9 +17,9 @@ pub const cpu = @import("cpu/probes.zig");
 /// The system and CPU half of `survey`.
 pub const survey = @import("survey.zig");
 /// The thread pool.
-pub const Pool = @import("cpu/pool.zig").Pool;
+pub const Pool = @import("zstrata").Pool;
 /// Vector width and multiply-add for the build's CPU.
-pub const simd = @import("lib/simd.zig");
+pub const simd = @import("zstrata").simd;
 /// The pointer chase shared by map, fit, calib and the GPU's ring (src/lib/chase.zig).
 pub const chase = @import("lib/chase.zig");
 /// A timeline as data (stats, high/low, phases, events), shared with runtimer's DLL.

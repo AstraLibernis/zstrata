@@ -125,8 +125,10 @@ any GPU. The folder is made only if L1 finds Intel-only code.
   core from `main`.
 - **A misplaced doc comment** (windows, iris-xe): `bigAllocBytes` was inserted between
   `sleepMs`'s comment and `sleepMs`, so `sleepMs` lost its comment. Fixed in L1.
-- **The `windows` line has no Vulkan dependency at all** (`build.zig.zon` empty, version 0.3.0).
-  So the GPU layer has not been built for Windows since 0.2.0, except on `windows-iris-xe`.
+- **Corrected in L1:** the `windows` line does have the GPU layer: it moved it into its own
+  package (`gpu/`, with the Vulkan dependency there), which this inventory first missed. And
+  `windows` contains every commit of `windows-iris-xe` except one docs commit, so there were
+  two library versions to merge (linux's and windows'), not three.
 - **zig-vs-python's hand copies** (`heavy/zig/zstrata/`): `report.zig` is identical to zstrata
   0.1.0 (b2a9f10, 11-19); `gpu.zig`, `cpu/host.zig` and `cpu/pool.zig` are 0.1.0 with 2, 8 and 58
   lines changed by hand. It has neither fix above.
@@ -145,7 +147,31 @@ any GPU. The folder is made only if L1 finds Intel-only code.
 | zephem (bench tool) | a built program | `zstrata-runtimer.exe` from `windows` (measuring program, not the library) |
 
 Everything the users call exists in the merged core; no user calls anything that sits only on a
-Windows line. **L0 is done.**
+Windows line. **L0 is done** (with the correction above, found in L1).
+
+## L1 result (2026-12-14)
+
+One `main`. The four lines were merged in one commit (`097eb00`, all four heads in its history)
+and their heads kept as tags `line/linux`, `line/linux-parity`, `line/windows`,
+`line/windows-iris-xe`; the branches are deleted.
+
+- `lib/`: the merged library, its own `build.zig` (modules `zstrata` and `gpu`).
+  `host.zig` is one interface with `linux/host.zig` and `windows/host.zig` behind it;
+  `mem.zig`'s 2 MiB mapping is `linux/mem.zig`. No `iris-xe/` folder: nothing Intel-only was
+  found. `gpu.zig` is linux's and windows' merged by three-way merge from 0.2.0; one conflict,
+  the timestamp wrap, settled on `tickDelta`. The library no longer imports the measuring
+  program: notes go through `log.zig`, silent unless a program sets `log.sink`.
+- `measure/linux/`, `measure/windows/`: each line's measuring program, taking the library from
+  `../../lib`. The Windows suite's own copies of library files are gone; its `chase` and
+  `curves` stay in it (`src/suite.zig`). Left out: `fitlib/bin` (built DLL, LIB, PDB; now
+  ignored).
+- Checks, all from a clean cache: library 20/20 tests (GPU tests with the private Vulkan
+  stack); Linux program 73/73; Windows suite 39/41 on Linux (2 skipped, as on the old line);
+  every test name of the old lines still present, 3 new. Cross-compiled for Windows: map, fit,
+  calib, cpu-counters, fit.dll, zstrata-curves.dll, zstrata-gpu. The Linux program ran
+  (`survey`, `cpu --only sync,clock`) and records its commit.
+- Not checked: running anything on Windows (needs the Surface or the Windows side), and the C#
+  runtimer (needs dotnet).
 
 ## Not in this plan
 

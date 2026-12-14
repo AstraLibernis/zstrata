@@ -16,7 +16,7 @@
 //! i runs on CPU order[i], which visits each core once before any SMT partner.
 
 const std = @import("std");
-const host = @import("host.zig");
+const host = @import("zstrata").host;
 const report = @import("../report.zig");
 const Pool = @import("zstrata").Pool;
 const mem = @import("zstrata").mem;

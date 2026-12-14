@@ -1,8 +1,11 @@
 .{
-    .name = .zstrata,
+    .name = .zstrata_windows,
     .version = "0.3.0",
-    .dependencies = .{},
+    .dependencies = .{
+        // The library, from this repository.
+        .zstrata = .{ .path = "../../lib" },
+    },
     .minimum_zig_version = "0.17.0",
-    .paths = .{ "build.zig", "build.zig.zon", "src", "COPYING", "COPYING.LESSER" },
-    .fingerprint = 0xad554d477529c6d5,
+    .paths = .{ "build.zig", "build.zig.zon", "src", "modules", "fitlib", "tools" },
+    .fingerprint = 0x45df79c8e2ab922f,
 }

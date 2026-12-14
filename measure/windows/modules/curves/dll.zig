@@ -13,7 +13,7 @@
 //! if `cap` is too small it writes nothing and returns the length needed (call again); -1 on a
 //! bad argument or out of memory.
 const std = @import("std");
-const curves = @import("zstrata").curves;
+const curves = @import("suite").curves;
 
 pub const Metric = extern struct {
     key: [*:0]const u8,

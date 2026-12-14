@@ -34,12 +34,11 @@ pub fn build(b: *std.Build) void {
 }
 
 fn rootModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) ?*std.Build.Module {
-    const headers = b.lazyDependency("vulkan_headers", .{}) orelse return null;
-    const vulkan = (b.lazyDependency("vulkan", .{
-        .registry = headers.path("registry/vk.xml"),
-    }) orelse return null).module("vulkan-zig");
-    const core = b.dependency("zstrata", .{ .target = target, .optimize = optimize }).module("core");
-    // libc so std.DynLib uses the system loader where there is one.
+    const suite = b.dependency("suite", .{ .target = target, .optimize = optimize });
+    const core = suite.module("core");
+    // Absent while the Vulkan packages are still being fetched; the build then runs again.
+    const vulkan = suite.builder.modules.get("vulkan") orelse return null;
+    const gpu = suite.builder.modules.get("gpu") orelse return null;
     const mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
@@ -48,6 +47,8 @@ fn rootModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
         .imports = &.{
             .{ .name = "vulkan", .module = vulkan },
             .{ .name = "core", .module = core },
+            .{ .name = "gpu", .module = gpu },
+            .{ .name = "zstrata", .module = suite.module("zstrata") },
         },
     });
     for (shaders) |name| {

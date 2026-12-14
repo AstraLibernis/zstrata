@@ -19,11 +19,11 @@
 //! (round trips: median of 200).
 
 const std = @import("std");
-const gpu = @import("../gpu.zig");
+const gpu = @import("gpu");
 const vk = gpu.vk;
 const report = @import("../report.zig");
 const clock = @import("../cpu/probes.zig");
-const host = @import("../cpu/host.zig");
+const host = @import("zstrata").host;
 const Lab = @import("../gpu/probes.zig").Lab;
 const gpu_probes = @import("../gpu/probes.zig");
 

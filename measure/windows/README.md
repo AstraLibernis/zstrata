@@ -1,4 +1,4 @@
-# zstrata
+# zstrata: the Windows suite
 
 A measurement suite for one machine: first measure the device's base hardware (its CPU,
 memory layers and GPU, each with one method), then tune code against what was measured
@@ -51,7 +51,7 @@ cd gpu && zig build -Doptimize=ReleaseFast && zig-out/bin/zstrata-gpu all > ../d
 
 ### Shared core (`src/core.zig`)
 
-The clock and the OS calls (`src/cpu/host.zig`), the CSV report (`src/report.zig`), what the
+The clock and the OS calls (the library's `host.zig`), the CSV report (`src/report.zig`), what the
 machine reports and the settings that move a measurement (`src/sysinfo.zig`), the CPU probes
 and the disturbance check (`src/cpu/probes.zig`), the survey's system half (`src/survey.zig`),
 the thread pool and the vector helpers.
@@ -147,53 +147,15 @@ the thread pool and the vector helpers.
   machine they are noise such as unreadable or duplicate layer manifests).
 
 
-`gpu/src/gpu.zig` and the GPU probe shaders come from an earlier Vulkan lab project by the same author.
+The library's `gpu.zig` and the GPU probe shaders come from an earlier Vulkan lab project by the same author.
 
-## As a library
+## The library
 
-Other projects can import the parts that measured fastest (`src/lib.zig`):
-
-- `Pool`: the thread pool (`parallelFor` over a range; `chunkFor` says how the range is cut).
-- `simd`: the vector width for the CPU being built for, and a multiply-add that is fused only
-  where the CPU has the instruction.
-- `sort`: radix sorts for unsigned integers, for floats, and for row indices ordered by a
-  float column.
-- `fit` (module `fit`): cache edges and partition plans.
-
-In the other project's `build.zig`:
-
-    const zstrata = b.dependency("zstrata", .{ .target = target, .optimize = optimize });
-    exe.root_module.addImport("zstrata", zstrata.module("zstrata"));
-
-The root package needs neither Vulkan nor the shader compiler (`lib-only` is still accepted
-and no longer needed). `zig build test-lib` runs the library's tests. The Vulkan layer is now
-`gpu/src/gpu.zig` in the gpu package; projects that used `src/gpu.zig` (zneuro) need that path.
-
-## Licence
-
-The measuring programs are GPL-3.0-or-later (`COPYING`). The library files `src/lib.zig` and
-`src/lib/`, the Vulkan layer `gpu/src/gpu.zig`, the thread pool `src/cpu/pool.zig` and the two
-files the Vulkan layer imports (`src/cpu/host.zig`, `src/report.zig`) are LGPL-3.0-or-later
-(`COPYING.LESSER`), so other libraries can build on them; each file's header says which
-applies. Of the modules moved in from the provenance lab (formerly etiquette), fit and fitlib (linked into other
-programs) are LGPL-3.0-or-later; cpu-counters, calib and runtimer are GPL-3.0-or-later.
-
-Why copyleft: zstrata is free for anyone to use, study, change and share, and it must stay
-that way. Anyone who ships a changed version has to publish its source under the same licence,
-so nobody can take it closed. The LGPL parts may be linked from any program; changes to those
-parts themselves must still be published.
-
-Third-party code is not copied into this repository. The GPU module downloads two packages at
-build time, and they keep their own licences:
-
-| package | used for | licence |
-|---|---|---|
-| [vulkan-zig](https://github.com/Snektron/vulkan-zig) | Zig bindings generated from the Vulkan registry | MIT |
-| [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) (`registry/vk.xml`) | the API description the bindings are generated from | Apache-2.0 (parts MIT) |
-
-Tools used but not shipped: Zig and its standard library (MIT), shaderc's `glslc` (Apache-2.0),
-the Khronos validation layer (Apache-2.0), .NET (MIT), and Windows' own `wpr.exe` and
-performance counters.
+The library this program uses (pool, sorts, SIMD, buffers, host layer, CPUID, Vulkan layer) lives
+in `../../lib` and is described in the repository's README (`../../README.md`). This program
+takes it in like any other project: `build.zig.zon` names it, `build.zig` imports its modules.
+Library messages (a failed pin, Vulkan loader notes) reach stderr because `main` sets
+`zstrata.log.sink`.
 
 ## Versions
 

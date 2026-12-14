@@ -16,12 +16,11 @@
 //! i runs on CPU order[i], which visits each core once before any SMT partner.
 
 const std = @import("std");
-const host = @import("host.zig");
+const host = @import("zstrata").host;
 const report = @import("../report.zig");
-const Pool = @import("pool.zig").Pool;
+const Pool = @import("zstrata").Pool;
 
 test {
-    _ = @import("pool.zig");
 }
 
 const target_ns = 25e6;

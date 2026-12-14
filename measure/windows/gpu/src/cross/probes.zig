@@ -20,7 +20,7 @@
 //! ~10 ms.
 
 const std = @import("std");
-const gpu = @import("../gpu.zig");
+const gpu = @import("gpu");
 const vk = gpu.vk;
 const report = @import("core").report;
 const clock = @import("core").cpu;

@@ -20,7 +20,7 @@ const is_x86 = builtin.cpu.arch == .x86_64 or builtin.cpu.arch == .x86;
 // ---------------------------------------------------------------- CPUID
 
 // One decoder for the suite (src/lib/cpuid.zig): the survey, map and fit read the same caches.
-const cpuid_lib = @import("lib/cpuid.zig");
+const cpuid_lib = @import("zstrata").cpuid;
 const cpuid = cpuid_lib.cpuid;
 /// Size in bytes of the data (or unified) cache at `level` as CPUID reports it; null when not
 /// x86 or not reported.

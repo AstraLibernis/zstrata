@@ -16,7 +16,7 @@
 //!            page placement moves the result (H2, H11, H13)
 const std = @import("std");
 const builtin = @import("builtin");
-const cpuid = @import("cpuid.zig");
+const cpuid = @import("zstrata").cpuid;
 
 pub const Source = enum { cpuid, os, default };
 

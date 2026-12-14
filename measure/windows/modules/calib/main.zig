@@ -16,7 +16,7 @@
 //!                                               cpu-counters' kernel share stays ~0
 //! gpu.html (open in headless Edge under zstrata-runtimer): a WebGL shader load -> GPU busy, in the job
 const std = @import("std");
-const chase = @import("zstrata").chase;
+const chase = @import("suite").chase;
 
 const secs = 3;
 

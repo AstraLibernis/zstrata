@@ -1,9 +1,9 @@
-# zstrata
+# zstrata: the Linux measuring program
 
 A map of this machine's layers, measured with one method on every device, and the same tasks
 run on each device to see where each kind of work and data belongs. It is the reference the
-other projects are checked against, so it depends on none of them (its thread pool is its own,
-`src/cpu/pool.zig`); the only dependencies are the Vulkan bindings and headers.
+other projects are checked against, so it depends on none of them: it uses only zstrata's own
+library (`../../lib`), whose only outside code is the Vulkan bindings and headers.
 
 - **cpu**: the core clock (one core busy, all busy), vector width (scalar → AVX-512) ×
   independent chains, threads and SMT, cache and RAM
@@ -65,8 +65,8 @@ zig-out/bin/zstrata gpu --list-stats # the per-shader statistics this driver rep
   `zig build test`)
 
 Runs on Linux and Windows from the same source; OS-specific calls sit behind
-`src/cpu/host.zig` (clock, pinning, sleep, topology, thread CPU time), `src/cpu/pool.zig`
-(sleeping workers) and the loader in `src/gpu.zig`.
+the library's `host.zig` (clock, pinning, sleep, topology, thread CPU time; its `linux/` and
+`windows/` halves), `pool.zig` (sleeping workers) and the loader in `gpu.zig`.
 
 - **Linux:** Vulkan through RADV, using the persisted stack in `~/.local/vulkan`
   (`tools/env.sh`; `VKPREFIX` overrides). `tools/drive.zig` runs the program under chosen GPU
@@ -88,61 +88,15 @@ Runs on Linux and Windows from the same source; OS-specific calls sit behind
   the Vulkan loader's notes about the host's layer setup (dropped by default: on a normal
   machine they are noise such as unreadable or duplicate layer manifests).
 
-`src/gpu.zig` and the GPU probe shaders come from an earlier Vulkan lab project by the same author.
+The library's `gpu.zig` and the GPU probe shaders come from an earlier Vulkan lab project by the same author.
 
-## As a library
+## The library
 
-Other projects import two modules. What is promised: these names and what they do, on this
-machine's CPU and GPU, on Linux and Windows. What is not: other GPUs, and anything under
-`tools/linux`. The files behind the modules may move; import the modules, not the files.
-
-**`zstrata`** (`src/lib.zig`), the parts that measured fastest; needs nothing but std:
-
-- `Pool`: the thread pool (`parallelFor` over a range; `chunkFor` says how the range is cut).
-  One submitter at a time: no concurrent or nested `parallelFor` calls on the same pool.
-- `simd`: the vector width for the CPU being built for, and a multiply-add that is fused only
-  where the CPU has the instruction.
-- `sort`: radix sorts for unsigned integers, for floats, and for row indices ordered by a
-  float column.
-- `mem`: `allocBig` / `freeBig`, big buffers page-aligned and, on Linux, on 2 MiB pages
-  (playbook rules 14 and 15).
-
-**`gpu`** (`src/gpu.zig`), the Vulkan layer the probes run on: context, buffers, compute
-pipelines with driver statistics, command recording, waits, timestamps. `gpu.vk` is the Vulkan
-bindings it is built with (also exported as the module `vulkan`), so a project and this layer
-share one copy.
-
-In the other project's `build.zig`, for the library alone:
-
-    const zstrata = b.dependency("zstrata", .{ .target = target, .optimize = optimize, .@"lib-only" = true });
-    exe.root_module.addImport("zstrata", zstrata.module("zstrata"));
-
-`lib-only` fetches neither the Vulkan packages nor needs the shader compiler. With the GPU
-layer:
-
-    const zstrata = b.dependency("zstrata", .{ .target = target, .optimize = optimize, .program = false });
-    exe.root_module.addImport("zstrata", zstrata.module("zstrata"));
-    exe.root_module.addImport("gpu", zstrata.module("gpu"));
-
-`program = false` leaves out the measuring program (and its need for `glslc`). Link libc in
-the importing module: the Vulkan loader is opened with the system's own loader.
-
-`zig build test-lib` runs the library's tests without a GPU. A CI workflow that runs it on
-Linux and Windows is written but not switched on (`docs/ci/test-lib.yml`). `zig build consumers` runs the tests of the projects next
-to this checkout that import it (zneuro, zstrata-bench, zscour) against this checkout: run it
-before a commit they will be moved to.
-
-## Licence
-
-The measuring program is GPL-3.0-or-later (`COPYING`). The library files `src/lib.zig` and
-`src/lib/`, the Vulkan layer `src/gpu.zig`, the thread pool `src/cpu/pool.zig` and the two
-files the Vulkan layer imports (`src/cpu/host.zig`, `src/report.zig`) are LGPL-3.0-or-later
-(`COPYING.LESSER`), so other libraries can build on them; each file's header says which
-applies.
-
-Projects that use the Vulkan layer (`src/gpu.zig`, as zneuro does) can set: `Options.validation`
-(default on in Debug), `gpu.show_loader_notes` (default off), and `report.progress` (default
-off in test builds); `gpu.validation_messages` counts validation warnings and errors.
+The library this program uses (pool, sorts, SIMD, buffers, host layer, CPUID, Vulkan layer) lives
+in `../../lib` and is described in the repository's README (`../../README.md`). This program
+takes it in like any other project: `build.zig.zon` names it, `build.zig` imports its modules.
+Library messages (a failed pin, Vulkan loader notes) reach stderr because `main` sets
+`zstrata.log.sink`.
 
 ## Versions
 

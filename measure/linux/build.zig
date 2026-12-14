@@ -10,41 +10,13 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    // The library other projects import as `zstrata` (src/lib.zig): the thread pool, the vector
-    // helpers and the radix sorts. It needs nothing but std.
-    const lib = b.addModule("zstrata", .{
-        .root_source_file = b.path("src/lib.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    const lib_tests = b.addRunArtifact(b.addTest(.{ .root_module = lib }));
-    b.step("test-lib", "Run the library's tests (no GPU needed)").dependOn(&lib_tests.step);
+    // The library, through the same door as any project that uses it (../../lib).
+    const zdep = b.dependency("zstrata", .{ .target = target, .optimize = optimize });
+    const lib = zdep.module("zstrata");
+    const gpu = zdep.module("gpu");
+    const vulkan = zdep.module("vulkan");
 
-    // A project that only imports the library passes this, so the Vulkan packages are never
-    // fetched.
-    const lib_only = b.option(bool, "lib-only", "Only the `zstrata` module: no `gpu` module, no measuring program") orelse false;
-    if (lib_only) return;
-
-    // The Vulkan layer other projects import as `gpu` (src/gpu.zig), and the `vulkan` bindings
-    // it is built with, so a project that uses it shares one copy of both. Null while the
-    // Vulkan packages are still being fetched; the build then runs again.
-    const vulkan = vulkanModule(b) orelse return;
-    b.modules.put(b.graph.arena, "vulkan", vulkan) catch @panic("OOM");
-    _ = b.addModule("gpu", .{
-        .root_source_file = b.path("src/gpu.zig"),
-        .target = target,
-        .optimize = optimize,
-        // libc so std.DynLib uses the system dlopen (see rootModule).
-        .link_libc = true,
-        .imports = &.{ .{ .name = "vulkan", .module = vulkan }, .{ .name = "zstrata", .module = lib } },
-    });
-
-    // A project that imports the modules passes -Dprogram=false: the measuring program needs
-    // the shader compiler, which such a project may not have.
-    const program = b.option(bool, "program", "Build the measuring program (default true)") orelse true;
-    if (!program) return;
-
-    const exe_mod = rootModule(b, vulkan, lib, target, optimize, false);
+    const exe_mod = rootModule(b, vulkan, lib, gpu, target, optimize, false);
     const exe = b.addExecutable(.{ .name = "zstrata", .root_module = exe_mod });
     b.installArtifact(exe);
     const run = b.addRunArtifact(exe);
@@ -133,25 +105,10 @@ pub fn build(b: *std.Build) void {
     useLocalVulkan(b, tests);
     const test_step = b.step("test", "Run all tests (CPU and GPU)");
     test_step.dependOn(&tests.step);
-    test_step.dependOn(&lib_tests.step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = spread_mod })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = compare_mod })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = drive_mod })).step);
     test_step.dependOn(&archive.step);
-
-    // The projects that import this one, tested against this checkout (`--fork`), when they
-    // sit next to it. Not part of `test`: they are other repositories.
-    const consumers = b.step("consumers", "Test zneuro, zstrata-bench and zscour (in ../) against this checkout");
-    const here = b.root.toString(b.allocator) catch @panic("OOM");
-    for ([_][]const u8{ "zneuro", "zstrata-bench", "zscour" }) |name| {
-        const dir = b.pathJoin(&.{ here, "..", name });
-        if (!exists(b, b.pathJoin(&.{ dir, "build.zig" }))) continue;
-        const theirs = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "test", b.fmt("--fork={s}", .{here}) });
-        theirs.setCwd(.{ .cwd_relative = dir });
-        theirs.has_side_effects = true;
-        useLocalVulkan(b, theirs);
-        consumers.dependOn(&theirs.step);
-    }
 
     // ThreadSanitizer over the CPU-side tests (names start with "cpu"); the GPU tests stay out
     // because the Vulkan driver isn't instrumented. Needs LLVM, libc and an explicit
@@ -160,8 +117,9 @@ pub fn build(b: *std.Build) void {
     const filter = b.option([]const u8, "test-filter", "Only tests whose name contains this (test-tsan: default \"cpu\")");
     // The pool's tests are the library's (names start with "cpu pool"), so the library is
     // built for the same target and tested under the sanitizer too.
-    const tsan_lib = b.createModule(.{ .root_source_file = b.path("src/lib.zig"), .target = tsan_target, .optimize = optimize, .sanitize_thread = true, .link_libc = true });
-    const tsan_tests = b.addTest(.{ .root_module = rootModule(b, vulkan, tsan_lib, tsan_target, optimize, true), .filters = &.{filter orelse "cpu"}, .use_llvm = true });
+    const tsan_dep = b.dependency("zstrata", .{ .target = tsan_target, .optimize = optimize });
+    const tsan_lib = b.createModule(.{ .root_source_file = tsan_dep.path("lib.zig"), .target = tsan_target, .optimize = optimize, .sanitize_thread = true, .link_libc = true });
+    const tsan_tests = b.addTest(.{ .root_module = rootModule(b, tsan_dep.module("vulkan"), tsan_lib, tsan_dep.module("gpu"), tsan_target, optimize, true), .filters = &.{filter orelse "cpu"}, .use_llvm = true });
     const tsan_run = b.addRunArtifact(tsan_tests);
     useLocalVulkan(b, tsan_run);
     const tsan_lib_run = b.addRunArtifact(b.addTest(.{ .root_module = tsan_lib, .filters = &.{filter orelse "cpu"}, .use_llvm = true }));
@@ -170,18 +128,10 @@ pub fn build(b: *std.Build) void {
     tsan_step.dependOn(&tsan_lib_run.step);
 }
 
-/// The Vulkan bindings, generated from the registry of the pinned headers.
-fn vulkanModule(b: *std.Build) ?*std.Build.Module {
-    const headers = b.lazyDependency("vulkan_headers", .{}) orelse return null;
-    return (b.lazyDependency("vulkan", .{
-        .registry = headers.path("registry/vk.xml"),
-    }) orelse return null).module("vulkan-zig");
-}
-
 /// The measuring program's module. `lib` is the `zstrata` module for the same target: the
 /// program reaches the pool, simd and mem through it, as other projects do, so no file is in
 /// two modules.
-fn rootModule(b: *std.Build, vulkan: *std.Build.Module, lib: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, tsan: bool) *std.Build.Module {
+fn rootModule(b: *std.Build, vulkan: *std.Build.Module, lib: *std.Build.Module, gpu: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, tsan: bool) *std.Build.Module {
     // libc so std.DynLib uses the system dlopen: the loader and the RADV driver it pulls in are
     // ordinary glibc shared objects.
     const mod = b.createModule(.{
@@ -193,6 +143,7 @@ fn rootModule(b: *std.Build, vulkan: *std.Build.Module, lib: *std.Build.Module, 
         .imports = &.{
             .{ .name = "vulkan", .module = vulkan },
             .{ .name = "zstrata", .module = lib },
+            .{ .name = "gpu", .module = gpu },
         },
     });
     for (shaders) |name| {
@@ -213,7 +164,8 @@ fn commitFile(b: *std.Build) std.Build.LazyPath {
     };
     if (S.cached) |c| return c;
     const root = b.root.toString(b.allocator) catch @panic("OOM");
-    if (exists(b, b.pathJoin(&.{ root, ".git" }))) {
+    // This program sits in measure/linux; the repository's .git is two folders up.
+    if (exists(b, b.pathJoin(&.{ root, "..", "..", ".git" }))) {
         const git = b.addSystemCommand(&.{ "git", "-C", root, "describe", "--always", "--dirty", "--abbrev=7", "--exclude=*" });
         git.has_side_effects = true;
         S.cached = git.captureStdOut(.{});

@@ -19,32 +19,40 @@ pub fn build(b: *std.Build) void {
 
     // The library other projects import as `zstrata` (src/lib.zig): the thread pool, the vector
     // helpers and the radix sorts. It needs nothing but std.
-    const lib = b.addModule("zstrata", .{
-        .root_source_file = b.path("src/lib.zig"),
+    // The library, through the same door as any project that uses it (../../lib). Its modules
+    // are passed on to the gpu package (gpu/build.zig), so the suite builds one copy of it.
+    const zdep = b.dependency("zstrata", .{ .target = target, .optimize = optimize });
+    const lib = zdep.module("zstrata");
+    b.modules.put(b.graph.arena, "zstrata", lib) catch @panic("OOM");
+    if (zdep.builder.modules.get("gpu")) |gpu| {
+        b.modules.put(b.graph.arena, "gpu", gpu) catch @panic("OOM");
+        b.modules.put(b.graph.arena, "vulkan", zdep.module("vulkan")) catch @panic("OOM");
+    }
+
+    // What the suite's modules share beyond the library: the chase and the timeline.
+    const suite = b.createModule(.{
+        .root_source_file = b.path("src/suite.zig"),
         .target = target,
         .optimize = optimize,
+        .imports = &.{.{ .name = "zstrata", .module = lib }},
     });
-    const lib_tests = b.addRunArtifact(b.addTest(.{ .root_module = lib }));
-    b.step("test-lib", "Run the library's tests").dependOn(&lib_tests.step);
-    // Kept so older users of the library still configure; nothing here needs Vulkan any more.
-    _ = b.option(bool, "lib-only", "Accepted for compatibility (the root package no longer needs Vulkan)");
 
-    // The shared core for modules in other build packages (gpu/): report, host, sysinfo, the
-    // CPU probes and the disturbance check.
     const core = b.addModule("core", .{
         .root_source_file = b.path("src/core.zig"),
         .target = target,
         .optimize = optimize,
+        .imports = &.{.{ .name = "zstrata", .module = lib }},
     });
 
     const test_step = b.step("test", "Run the tests of every module in this package");
-    test_step.dependOn(&lib_tests.step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = suite })).step);
 
     // ---- map: the CPU and memory layers.
     const map_mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
         .optimize = optimize,
+        .imports = &.{.{ .name = "zstrata", .module = lib }},
     });
     module(b, "map", "The CPU and memory layers, the survey and the check", map_mod, test_step);
 
@@ -54,7 +62,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("modules/fit/fit.zig"),
         .target = target,
         .optimize = optimize,
-        .imports = &.{.{ .name = "zstrata", .module = lib }}, // the shared chase, clock, pinning
+        .imports = &.{.{ .name = "suite", .module = suite }}, // the shared chase, clock, pinning
     });
     module(b, "fit", "Cache edges (0.7 s check, saved per machine) and partition plans", fit_mod, test_step);
 
@@ -88,7 +96,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("modules/calib/main.zig"),
         .target = target,
         .optimize = optimize,
-        .imports = &.{.{ .name = "zstrata", .module = lib }}, // the shared chase
+        .imports = &.{.{ .name = "suite", .module = suite }}, // the shared chase
     }), test_step);
 
     // ---- runtimer (formerly jobrun): a whole process tree in a Windows job object (time, CPU, memory, I/O, page
@@ -100,7 +108,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("modules/curves/dll.zig"),
         .target = target,
         .optimize = optimize,
-        .imports = &.{.{ .name = "zstrata", .module = lib }},
+        .imports = &.{.{ .name = "suite", .module = suite }},
     }) });
     const install_curves = b.addInstallArtifact(curves_dll, .{});
     b.step("curves", "Build zstrata-curves.dll (timeline features, C ABI) into zig-out/bin").dependOn(&install_curves.step);
@@ -117,12 +125,14 @@ pub fn build(b: *std.Build) void {
     // libc and an explicit linux-gnu target, so it only runs on a Linux host.
     const tsan_target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu });
     const filter = b.option([]const u8, "test-filter", "Only tests whose name contains this (test-tsan: default \"cpu\")");
+    const tsan_lib = b.createModule(.{ .root_source_file = zdep.path("lib.zig"), .target = tsan_target, .optimize = optimize, .sanitize_thread = true, .link_libc = true });
     const tsan_tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = tsan_target,
         .optimize = optimize,
         .link_libc = true,
         .sanitize_thread = true,
+        .imports = &.{.{ .name = "zstrata", .module = tsan_lib }},
     }), .filters = &.{filter orelse "cpu"}, .use_llvm = true });
     b.step("test-tsan", "Run the CPU-side (threaded) tests under ThreadSanitizer").dependOn(&b.addRunArtifact(tsan_tests).step);
 

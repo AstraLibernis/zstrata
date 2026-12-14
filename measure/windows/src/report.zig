@@ -46,6 +46,11 @@ pub fn note(comptime fmt: []const u8, args: anytype) void {
     if (progress) std.debug.print(fmt, args);
 }
 
+/// The library's notes (`zstrata.log`) go the same way as this program's own.
+pub fn noteSink(text: []const u8) void {
+    if (progress) std.debug.print("{s}", .{text});
+}
+
 pub fn write(out: *std.Io.Writer, r: Row) !void {
     try out.print("{s},{s},{s},{d},{d},{d:.4},{s},{d:.4}", .{ r.device, r.probe, r.variant, r.x, r.y, r.value, r.unit, r.ns / 1e6 });
     inline for (.{ "vgprs", "sgprs", "spilled_vgprs", "scratch", "lds", "waves", "vopd", "smem" }) |f| {

@@ -20,11 +20,11 @@
 //! ~10 ms.
 
 const std = @import("std");
-const gpu = @import("../gpu.zig");
+const gpu = @import("gpu");
 const vk = gpu.vk;
 const report = @import("../report.zig");
 const clock = @import("../cpu/probes.zig");
-const cpu_host = @import("../cpu/host.zig");
+const cpu_host = @import("zstrata").host;
 const gpu_probes = @import("../gpu/probes.zig");
 const Lab = gpu_probes.Lab;
 const Pool = @import("zstrata").Pool;

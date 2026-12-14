@@ -13,9 +13,9 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const report = @import("report.zig");
-const gpu = @import("gpu.zig");
+const gpu = @import("gpu");
 const cpu_probes = @import("cpu/probes.zig");
-const host = @import("cpu/host.zig");
+const host = @import("zstrata").host;
 const gpu_probes = @import("gpu/probes.zig");
 const warm = @import("gpu/warm.zig");
 const link_probes = @import("link/probes.zig");
@@ -48,6 +48,7 @@ fn surveyLines(io: std.Io, gpa: std.mem.Allocator, arena: std.mem.Allocator, ctx
 }
 
 pub fn main(init: std.process.Init) !void {
+    @import("zstrata").log.sink = report.noteSink;
     const gpa = init.gpa;
     const io = init.io;
     const arena = init.arena.allocator();

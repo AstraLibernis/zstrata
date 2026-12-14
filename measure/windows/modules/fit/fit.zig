@@ -32,7 +32,7 @@ pub const Caches = struct {
 };
 
 /// The suite's shared code: the chase (sizes, grid, ring, placements) and the host clock and pinning.
-const zs = @import("zstrata");
+const zs = @import("suite");
 const shared = zs.chase;
 const host = zs.host;
 

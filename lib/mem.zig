@@ -18,6 +18,8 @@ const builtin = @import("builtin");
 pub const page = std.heap.page_size_min;
 pub const huge_page = 2 << 20;
 const is_linux = builtin.os.tag == .linux;
+/// The 2 MiB mapping; only Linux has one (Windows hands out big blocks page-aligned already).
+const linux_mem = @import("linux/mem.zig");
 
 pub const Pages = enum {
     /// 2 MiB pages where the OS gives them on request (Linux); the OS default elsewhere.
@@ -34,29 +36,14 @@ pub fn allocBig(comptime T: type, n: usize, pages: Pages) error{OutOfMemory}![]a
     if (!is_linux or bytes < huge_page) {
         return std.heap.page_allocator.alignedAlloc(T, .fromByteUnits(page), n);
     }
-    const linux = std.os.linux;
-    const len = std.mem.alignForward(usize, bytes, page);
-    // Over-map by one huge page, then give back what lies before the first 2 MiB boundary and
-    // after the end, so `freeBig` can unmap exactly [ptr, ptr + len).
-    const span = len + huge_page;
-    const r = linux.mmap(null, span, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
-    if (linux.errno(r) != .SUCCESS) return error.OutOfMemory;
-    const base = std.mem.alignForward(usize, r, huge_page);
-    if (base > r) _ = linux.munmap(@ptrFromInt(r), base - r);
-    if (base + len < r + span) _ = linux.munmap(@ptrFromInt(base + len), r + span - (base + len));
-    const ptr: [*]align(page) u8 = @ptrFromInt(base);
-    // Advice only: if the kernel refuses, the memory still works, on its default pages.
-    _ = linux.madvise(ptr, len, switch (pages) {
-        .huge => linux.MADV.HUGEPAGE,
-        .small => linux.MADV.NOHUGEPAGE,
-    });
+    const ptr = try linux_mem.mapHuge(bytes, pages == .huge);
     return @as([*]align(page) T, @ptrCast(ptr))[0..n];
 }
 
 pub fn freeBig(comptime T: type, mem: []align(page) T) void {
     const bytes = mem.len * @sizeOf(T);
     if (!is_linux or bytes < huge_page) return std.heap.page_allocator.free(mem);
-    _ = std.os.linux.munmap(@ptrCast(mem.ptr), std.mem.alignForward(usize, bytes, page));
+    linux_mem.unmap(@ptrCast(mem.ptr), bytes);
 }
 
 test "allocBig: aligned, writable, both sizes and page kinds" {

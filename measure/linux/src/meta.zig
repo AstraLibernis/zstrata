@@ -11,7 +11,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 /// The commit this program was built from, as build.zig asked git.
 const commit = std.mem.trim(u8, @embedFile("commit.txt"), " \r\n");
-const gpu = @import("gpu.zig");
+const gpu = @import("gpu");
 const vk = gpu.vk;
 const report = @import("report.zig");
 const mem = @import("zstrata").mem;

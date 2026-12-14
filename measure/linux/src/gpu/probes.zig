@@ -21,9 +21,9 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
-const gpu = @import("../gpu.zig");
+const gpu = @import("gpu");
 const report = @import("../report.zig");
-const cpu_host = @import("../cpu/host.zig");
+const cpu_host = @import("zstrata").host;
 const common = @import("../common.zig");
 const vk = gpu.vk;
 

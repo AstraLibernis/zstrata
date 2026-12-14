@@ -8,8 +8,8 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const cpu_probes = @import("cpu/probes.zig");
-const simd = @import("lib/simd.zig");
-const host = @import("cpu/host.zig");
+const simd = @import("zstrata").simd;
+const host = @import("zstrata").host;
 const sysinfo = @import("sysinfo.zig");
 
 /// The system and the CPU: OS, firmware, memory modules, settings, CPUID, then the CPU's choices.
