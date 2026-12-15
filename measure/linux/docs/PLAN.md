@@ -177,8 +177,8 @@ still uses the old names (step 6). The A/Bs, screen off, one program with `--try
 (`measurements.md`, "The measurement A/Bs of step 3"): even-count median adopted (mean of the
 middle two); `allocBig` in link and cross, the pinned main thread and the shared growth rule in
 `cross` not adopted; the `gpu/chase` settle run made the rows much more repeatable and waits,
-as `--try chase-settle`, for a repeat with the screen on. **Still to do:** that repeat, then the 4 baseline runs with the screen on and the
-era 3 row in `eras.tsv`. `tools/page.zig` must skip `meta` rows before the page is rebuilt.
+as `--try chase-settle`, for a repeat with the screen on. That repeat, the 4 baseline runs and the
+era 3 row in `eras.tsv` were done 2026-12-15 (Screen-on session below). `tools/page.zig` must skip `meta` rows before the page is rebuilt.
 - **Meta rows** (`device=meta`) at the top of every run: commit and dirty flag, Zig version,
   kernel, governor/EPP, GPU power level and profile, memory clock, huge-page status, driver,
   date. A run then says why its numbers moved: the open `cross/map/cpu-all` gap was an EPP
@@ -196,7 +196,7 @@ era 3 row in `eras.tsv`. `tools/page.zig` must skip `meta` rows before the page 
 - **Gate:** era 3 is in `eras.tsv`, every A/B has a `measurements.md` entry, and the tools read
   the new columns.
 
-### Screen-on session (owed; needs the owner at the PC)
+### Screen-on session (items 1-3 done 2026-12-15; 4 and 5 still owed)
 Everything below was measured with the screen off (owner away, 2026-11-30), where the GPU memory
 clock idles at 96 MHz. To do in one sitting, with screen locking blocked (Power and Battery
 icon -> "Manually block sleep and screen locking") and everything else closed. A run's `meta`
@@ -221,6 +221,25 @@ rows must then read `screens-on` 1 or more at start and end.
    decision; put one back only for a finding that is going to be written into a rule.
 6. Then steps 5 and 6.
 About 30 minutes of machine time without item 4.
+
+**Done 2026-12-15** (owner's go-ahead through the host Claude, owner away, desktop locked with the
+monitor on; `screens-on` 1 at start and end of all 10 runs; GPU left at `auto` / profile 0; lab
+book E105, F46; reading in `measurements.md`, "The measurement A/Bs of step 3" and "Era 3 baseline"):
+- Item 1: reversed with the screen on (rows under 2%: 56 of 70 without the settle run, 26 with
+  it). **`--try chase-settle` removed** (5f04ff7); `gpu/chase` keeps its plain timing.
+- Item 2: runs 57-60 (5f04ff7, binary `184d4d54846f92ec`), era 3 row in `eras.tsv`; `zig build
+  archive` 57 files, 18 sets, 0 faults.
+- Item 3: spread 675 of 952 rows under 2%; ceiling against Windows 23-26 not met, 12 open
+  (`cross` GPU rows; 53-56 had 7); gate against 53-56: 232 rows moved, the power setting and the
+  screen changed together, so not split. Two-value rows for this binary: noted in
+  `measurements.md`; the three rows do not flip together.
+- **Still owed:** item 4. It could not be run: the CPU governor is `performance`, which offers only the
+  `performance` EPP; `balance_performance` needs a governor change on the host, not approved.
+  Item 5 waits until a screen-off finding is about to be written into a rule. The repeat of
+  the three power-setting sets with the screen on (GPU power setting, item 4) is still a
+  proposal waiting for the owner. Also open from this session: the CPU rows that moved
+  against 53-56 (`cpu/sync/spawn-join` +26-31%, `cpu/alloc/first-write-small-pages` 1 GiB
+  -31%), cause not known, no experiment queued.
 
 ### Findings live outside the repository (owner, 2026-12-04; done)
 **Owner:** "Zstrata at its core is the machine to survey and measure. The findings are
