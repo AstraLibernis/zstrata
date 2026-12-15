@@ -55,8 +55,9 @@ the card's default (below, "What zstrata does and does not do"). Gaps are tracke
 outside it:
 - Windows rerun with the current code (new shaders: alu, lanes, occupancy, gpu chase, chains GPU
   rows; the chase rings under 2 MiB on huge pages; the download split)
-- the two rows that moved with the 2026-11-27 evening reboot (EPP), and whether the custom GPU
-  profile stays the default: it now costs 10-17% on tiny GPU kernels and 25% on CPU reads of VRAM
+- the two rows that moved with the 2026-11-27 evening reboot (EPP). (Whether the custom GPU profile
+  stays the default is settled: it is retired, see above; it had cost 10-17% on tiny GPU kernels and
+  25% on CPU reads of VRAM.)
 - core and memory clock both up (needs `pp_dpm_mclk`)
 - the page (`../zstrata-findings/page/strata.html`) and `../zstrata-findings/strata.csv` still show the 2026-10-15
   container run
@@ -387,7 +388,7 @@ now")**: no Windows reruns. The ceiling check keeps comparing against the existi
 **Not in S10:** other-GPU portability, portable `tools/linux`, anything in the experiments list (provenance lab).
 
 **Decided (owner, 2026-11-30):** era log = `../zstrata-findings/eras.tsv`; step 3 comes before the merge;
-no Windows work in S10. CI for Windows (step 4) still runs, since it needs no Windows machine.
+no Windows work in S10. (CI for Windows, step 4, was dropped 2026-12-15: the tablet checks Windows, see `docs/CHECKS.md`.)
 
 ## Later (not started)
 - Apply the playbook to the other projects (zarbor, zmural and others), one at a time, when
