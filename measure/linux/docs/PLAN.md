@@ -355,6 +355,9 @@ uses), but that is luck, not a promise; the modules are.
 `zig build consumers` are gone. A project takes the library in as a folded copy with a `STAMP`
 (`lib/README.md`); zarbor and zstrata-bench carry 0.3.0 (a286691; zpack held one until 2026-12-15), zneuro and zscour live in zarbor
 now. The zstrata-bench pin question is answered by that fold (zstrata-bench a1961ed).
+**zstrata-bench retired (2026-12-15, owner; loose-ends W5):** its findings, a results index and its docs are in
+provenance, `studies/zstrata-bench/` (lab book E104, F45); the repository is archived. zarbor is the one project
+holding a folded copy; new zstrata findings run through provenance with zstrata as a library.
 - **Windows check: the tablet, not CI (owner, 2026-12-15).** The CI plan's purpose was "does the
   library work on both"; the owner's Windows tablet verifies the Windows side. How to ask, what
   runs and the answer's format: `docs/CHECKS.md`. CI is not added (`docs/ci/test-lib.yml`

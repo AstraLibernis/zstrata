@@ -25,7 +25,7 @@ were merged here on 2026-12-14; their last heads are kept as the tags `line/linu
 
 What each piece promises, how a project takes it in (a folded copy with a STAMP its build
 checks) and how to update a copy: [`lib/README.md`](lib/README.md), which travels with every
-copy. Projects holding a copy today: zarbor, zstrata-bench (each in `src/vendor/zstrata`); zpack dropped its copy on 2026-12-15 (its math line has no GPU code).
+copy. Projects holding a copy today: zarbor (in `src/vendor/zstrata`); zpack dropped its copy on 2026-12-15 (its math line has no GPU code). zstrata-bench, which measured the forms the library uses, was retired on 2026-12-15: its findings are in provenance, `studies/zstrata-bench/`.
 
 ```sh
 cd lib
