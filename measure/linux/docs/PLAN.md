@@ -359,8 +359,11 @@ now. The zstrata-bench pin question is answered by that fold (zstrata-bench a196
   library change, the tablet's Claude (session `surface-tablet`) runs `zig build test-cpu` in
   `lib/` at the commit and reports back. CI is not added (`docs/ci/test-lib.yml` removed); Linux is
   tested here before every commit.
-- **Gate:** test-cpu passes on Linux and on the tablet at the same commit. First request sent
-  2026-12-15 for 295e6cb; result: (waiting).
+- **Gate:** test-cpu passes on Linux and on the tablet at the same commit. First check 2026-12-15 at 295e6cb:
+  **passes on both.** Tablet: Windows 11 Pro 10.0.26300, Zig 0.17.1, fresh clone, exit 0, 20/20 tests
+  (19 + 1). Linux: 21/21 (20 + 1); the one more is `linux/host.zig`'s sibling-list test, which only
+  the Linux build compiles (`host.zig` picks the OS file). The tablet ran with `-j4` (its own rule:
+  2-4 lanes for heavy jobs).
 
 ### 5. Findings the other projects can use
 - Recheck every playbook rule in era 3. For each one, note the era and runs it rests on, and
