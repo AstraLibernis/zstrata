@@ -79,7 +79,7 @@ pub fn main(init: std.process.Init) !void {
             only = list.items;
         } else if (std.mem.eql(u8, a, "--try")) {
             if (i + 1 >= argv.len) {
-                std.log.err("--try needs a list of variants under test, e.g. --try chase-settle", .{});
+                std.log.err("--try needs a list of variants under test, (none open now; see common.Tries)", .{});
                 std.process.exit(2);
             }
             i += 1;

@@ -448,7 +448,6 @@ fn measureChase(lab: *Lab, pipe: *const gpu.ComputePipeline, push: *ChasePush, r
     };
     var n: u64 = push.iters;
     const fresh: Fresh = .{ .lab = lab, .pipe = pipe, .push = push, .rand = rand, .lines = lines };
-    if (common.tries.@"chase-settle") return common.calibrated(.{ .target_ns = Lab.target_ns, .reps = Lab.reps, .max = Lab.max_iters, .settle = true }, fresh, &n, lab.quick);
     return common.calibrated(.{ .target_ns = Lab.target_ns, .reps = Lab.reps, .max = Lab.max_iters }, fresh, &n, lab.quick);
 }
 
