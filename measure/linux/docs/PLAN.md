@@ -336,7 +336,7 @@ command), whether this account may set it, where the line was read from.
   offered, GPU facts through Vulkan). Written and tested at the next Windows session.
 Order with the power-setting proposal above: S-1 and S-2 first; they replace its item 3.
 
-### 4. Library promises (2026-11-30; CI waits for the owner)
+### 4. Library promises (2026-11-30; Windows check on the tablet)
 **Done:** two modules, `zstrata` (Pool, simd, sort, mem) and `gpu` (the Vulkan layer; `gpu.vk`
 and the exported `vulkan` module are its bindings). zstrata's own program reaches the library
 through the `zstrata` module too, so no file is in two modules (the cause was `gpu.zig` ->
@@ -354,10 +354,13 @@ uses), but that is luck, not a promise; the modules are.
 `zig build consumers` are gone. A project takes the library in as a folded copy with a `STAMP`
 (`lib/README.md`); zarbor and zstrata-bench carry 0.3.0 (a286691), zneuro and zscour live in zarbor
 now. The zstrata-bench pin question is answered by that fold (zstrata-bench a1961ed).
-- **Still open:** CI. `docs/ci/test-lib.yml` runs `zig build test-cpu` in `lib/` on Linux and
-  Windows; it runs only from `.github/workflows/`, and the sandbox token has no `workflow` scope,
-  so the owner adds it there. Checked 2026-12-15: `test-cpu` passes here at a286691.
-- **Gate:** CI green on both OSes.
+- **Windows check: the tablet, not CI (owner, 2026-12-15).** The CI plan's purpose was "does the
+  library work on both"; the owner's Windows tablet is for verifying the Windows side. After a
+  library change, the tablet's Claude (session `surface-tablet`) runs `zig build test-cpu` in
+  `lib/` at the commit and reports back. CI is not added (`docs/ci/test-lib.yml` removed); Linux is
+  tested here before every commit.
+- **Gate:** test-cpu passes on Linux and on the tablet at the same commit. First request sent
+  2026-12-15 for 295e6cb; result: (waiting).
 
 ### 5. Findings the other projects can use
 - Recheck every playbook rule in era 3. For each one, note the era and runs it rests on, and
