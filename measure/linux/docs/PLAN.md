@@ -344,7 +344,7 @@ through the `zstrata` module too, so no file is in two modules (the cause was `g
 without the measuring program; `-Dlib-only` the library alone. Five separate modules, as first
 planned, were not needed: `zstrata` already groups four of them. The README says what is
 promised. `zig build consumers` tests zneuro, zstrata-bench and zscour against the checkout.
-CI for `test-lib` on Linux and Windows is written (`docs/ci/test-lib.yml`) but **not active**:
+CI for `test-lib` on Linux and Windows was written (`docs/ci/test-lib.yml`, dropped 2026-12-15 for the tablet check below) and never active:
 the sandbox token may not push to `.github/workflows` (no `workflow` scope); the owner moves
 the file there, and it has not run yet, so Windows is unproven. zneuro uses the modules from its pin
 on. A project that builds `src/gpu.zig` by path still works at this commit (zstrata-bench's old

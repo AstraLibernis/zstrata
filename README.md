@@ -14,7 +14,7 @@ lib/                 the library (its own build.zig; modules `zstrata` and `gpu`
   linux/  windows/   what only one OS needs; every other file is the same on all machines
 measure/linux/       the Linux line's measuring program (cpu, link, gpu, cross; survey)
 measure/windows/     the Windows suite (map, gpu, fit, calib, cpu-counters, runtimer, fitlib)
-docs/                docs/archive: finished plans (LIBRARY-PLAN.md); docs/ci: a workflow not yet active
+docs/                docs/archive: finished plans (LIBRARY-PLAN.md)
 ```
 
 Machine differences live in folders on `main`, not in branches. The old per-machine branches
