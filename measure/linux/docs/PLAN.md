@@ -352,7 +352,7 @@ build passes against it: the changed import in `cpu/host.zig` is not reached fro
 uses), but that is luck, not a promise; the modules are.
 **Overtaken (2026-12-14, library plan L0-L6, `docs/archive/LIBRARY-PLAN.md`):** pins and
 `zig build consumers` are gone. A project takes the library in as a folded copy with a `STAMP`
-(`lib/README.md`); zarbor, zpack and zstrata-bench carry 0.3.0 (a286691), zneuro and zscour live in zarbor
+(`lib/README.md`); zarbor and zstrata-bench carry 0.3.0 (a286691; zpack held one until 2026-12-15), zneuro and zscour live in zarbor
 now. The zstrata-bench pin question is answered by that fold (zstrata-bench a1961ed).
 - **Windows check: the tablet, not CI (owner, 2026-12-15).** The CI plan's purpose was "does the
   library work on both"; the owner's Windows tablet verifies the Windows side. How to ask, what
