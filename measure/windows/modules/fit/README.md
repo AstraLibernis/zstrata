@@ -5,9 +5,9 @@ random or in-order access, threads); it says which layer that lands in and, if r
 lands in RAM, how many partitions bring each piece into L2.
 
 **How it knows the machine:** the CPU reports its cache sizes (CPUID, read by the suite's one
-decoder, `src/lib/cpuid.zig`; the OS's report only as a fallback, and a test checks the two agree); a quick check (about 2 s, once per
+decoder, `src/lib/cpuid.zig`; the OS's report only as a fallback, and a test checks the two agree); a quick check (once per
 machine) times dependent loads around those sizes and keeps where each layer really stays fast.
-The result is saved to `%LOCALAPPDATA%/fit/caches.txt` and reused (0 ms) until the CPU reports
+The result is saved to `%LOCALAPPDATA%/fit/caches.txt` and reused until the CPU reports
 different sizes. A zstrata CSV can stand in (`--strata` / `FIT_STRATA`).
 
 **Why each point past L1 is timed on 3 buffers (2026-12-08, provenance lab, zstrata H1, H2, H11):**
