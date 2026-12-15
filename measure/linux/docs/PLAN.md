@@ -336,7 +336,7 @@ command), whether this account may set it, where the line was read from.
   offered, GPU facts through Vulkan). Written and tested at the next Windows session.
 Order with the power-setting proposal above: S-1 and S-2 first; they replace its item 3.
 
-### 4. Library promises (2026-11-30; CI and zstrata-bench wait for the owner)
+### 4. Library promises (2026-11-30; CI waits for the owner)
 **Done:** two modules, `zstrata` (Pool, simd, sort, mem) and `gpu` (the Vulkan layer; `gpu.vk`
 and the exported `vulkan` module are its bindings). zstrata's own program reaches the library
 through the `zstrata` module too, so no file is in two modules (the cause was `gpu.zig` ->
@@ -350,19 +350,14 @@ the file there, and it has not run yet, so Windows is unproven. zneuro uses the 
 on. A project that builds `src/gpu.zig` by path still works at this commit (zstrata-bench's old
 build passes against it: the changed import in `cpu/host.zig` is not reached from the code it
 uses), but that is luck, not a promise; the modules are.
-**Waiting:** zstrata-bench is pinned to zstrata 0.1.0 (975c365); its switch is ready on its
-local branch `named-modules` and passes, but moving a benchmark's pin across S9 and S10 changes
-the code it measures, so the owner decides when.
-- Named modules for what is already shared: `pool`, `gpu` (with its `vulkan` import), `sort`,
-  `simd`, `mem`. Each file belongs to exactly one module, so the double-`simd` problem
-  zneuro works around goes away. Then switch zneuro and zstrata-bench to the names, one commit
-  each in their own repos.
-- The README says what is promised (these modules, this machine, Linux + Windows) and what is
-  not (other GPUs, `tools/linux`).
-- CI runs `test-lib` on Linux and Windows (CPU parts; there is no GPU in CI), plus a local
-  `tools/consumers.sh` that builds and tests the three projects against the checkout before a
-  pin bump.
-- **Gate:** all three projects build from named modules; CI is green on both OSes.
+**Overtaken (2026-12-14, library plan L0-L6, `docs/archive/LIBRARY-PLAN.md`):** pins and
+`zig build consumers` are gone. A project takes the library in as a folded copy with a `STAMP`
+(`lib/README.md`); zarbor and zstrata-bench carry 0.3.0 (a286691), zneuro and zscour live in zarbor
+now. The zstrata-bench pin question is answered by that fold (zstrata-bench a1961ed).
+- **Still open:** CI. `docs/ci/test-lib.yml` runs `zig build test-cpu` in `lib/` on Linux and
+  Windows; it runs only from `.github/workflows/`, and the sandbox token has no `workflow` scope,
+  so the owner adds it there. Checked 2026-12-15: `test-cpu` passes here at a286691.
+- **Gate:** CI green on both OSes.
 
 ### 5. Findings the other projects can use
 - Recheck every playbook rule in era 3. For each one, note the era and runs it rests on, and
