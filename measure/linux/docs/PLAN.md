@@ -336,7 +336,7 @@ command), whether this account may set it, where the line was read from.
   offered, GPU facts through Vulkan). Written and tested at the next Windows session.
 Order with the power-setting proposal above: S-1 and S-2 first; they replace its item 3.
 
-### 4. Library promises (2026-11-30; Windows check on the tablet)
+### 4. Library promises ✓ (2026-12-15; Windows checked on the tablet)
 **Done:** two modules, `zstrata` (Pool, simd, sort, mem) and `gpu` (the Vulkan layer; `gpu.vk`
 and the exported `vulkan` module are its bindings). zstrata's own program reaches the library
 through the `zstrata` module too, so no file is in two modules (the cause was `gpu.zig` ->
