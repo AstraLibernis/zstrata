@@ -358,6 +358,47 @@ command), whether this account may set it, where the line was read from.
     `perf_determinism`);
   - VR and COMPUTE have the same table lines and measured differently;
   - profiles 1, 2, 3 and 7 have only the two short rounds of 2026-12-04, no full set.
+- **Survey tests: the plan (loose-ends W4 P2, 2026-12-16; owner's picks: the untried levels,
+  VR against COMPUTE).** Owner: nothing that takes an hour. So every session below is under
+  30 minutes of runs, and stops there even when unfinished. Times are from the 2026-12-04
+  sets: a full run 3.3 min (979 rows), a `profiles` setting about 1 min (20 s idle + the
+  short rows).
+  Every session: screen on (`meta,screens-on` 1 at start and end), the owner away or locked
+  (`sandbox-desktop status`), the card free (no model loaded by the LLM router), CPU at the
+  host defaults, a ReleaseFast zstrata; desktop not quieted unless the owner asks. Only
+  shipped settings (the no-tuning rule). The level guard (item 2 above) judges every run;
+  the card is back at `auto`/0 after each command (read back). Sets are filed in era 3
+  with their `change` column; findings go to provenance (studies, lab book).
+  - **L1. Do the levels hold? (one `profiles` command, about 9 min.)**
+    `profiles --out DIR auto:0:base-a low:0 manual:0 profile_standard:0 profile_min_sclk:0
+    profile_min_mclk:0 profile_peak:0 auto:0:base-b`, then `perf_determinism:0` alone.
+    Predictions (the kernel's amdgpu documentation; the guard checks the memory clock):
+    `low` holds the lowest memory clock (96 MHz) and the lowest core clock, every row
+    slower; `profile_min_mclk` memory at 96 MHz, memory-bound rows (large chase, upload,
+    download) slower, compute rows near the baseline; `profile_min_sclk` the core at its
+    lowest, compute rows slower, memory rows near the baseline; `profile_standard` one fixed
+    memory level for the whole setting (which one is the card's), rows between low and peak;
+    `manual` with no table written behaves as `auto` (rows within the baseline's spread);
+    `profile_peak` as on 2026-12-04 (memory 1258 MHz, core at the table top);
+    `perf_determinism` refused at the write, the command fails at once and the card is
+    restored (as 2026-12-04's poke said). base-a against base-b is the noise between them.
+    Done when: each level has a guard verdict (held / not held with the reason) and its idle
+    clocks; a level that does not hold is a finding, not rerun.
+  - **V1. VR and COMPUTE side by side (no run).** Their lines from the survey's profile table
+    (`power-profile/4 VR/*`, `power-profile/5 COMPUTE/*`), field by field. Prediction: the
+    same, as the 2026-12-04 survey said; then what differs is what the table does not show
+    (the profile also tells the firmware the workload type) or the 2026-12-04 conditions
+    (screen off).
+  - **V2. VR against COMPUTE, the rows that differed (about 12 min).** The probes are the
+    rows where the 2026-12-04 COMPUTE and VR sets differed beyond their spread (`compare`
+    on those sets, run before V2 and the list written here first). Then six short runs of
+    only those probes, alternated: `runs --profile 4 vr1 1 --only P`, `--profile 5 cmp1 ...`,
+    three of each. Prediction: with the screen on, the difference is within the spread
+    (conditions, not the profile); if it stays, the profile does something the table does
+    not show, and that is the finding.
+  - **L2. Full sets, only if L1 calls for one (owner's decision after L1).** At most two
+    levels per session, two full runs each plus two of the baseline: about 25 min.
+  Session 1 = L1 + V1 + V2, about 22 min. Session 2 only for L2.
 - **Poke, inside the survey (owner, 2026-12-04):** "We do need it to poke the settings lightly
   to see if they actually exist, since this driver has settings that dont match the card", then
   "after every setting it detects it should attempt to poke it. Then the final report can
