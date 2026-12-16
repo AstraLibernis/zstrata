@@ -1,13 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 AstraLibernis
 
-//! Runs zstrata under chosen GPU power settings (Linux, amdgpu), and the helpers behind the
-//! Linux findings. The card's power level and profile are put back to `auto` / profile 0
-//! whenever a command ends, also on Ctrl-C or a kill.
+//! Runs zstrata under chosen GPU and CPU power settings (Linux, amdgpu), and the helpers behind
+//! the Linux findings. Every setting is put back to the host default whenever a command ends,
+//! also on Ctrl-C, a kill or a hang-up, and by a dead-man timer when this process dies any other
+//! way (tools/power.zig).
 //!
-//!     zig build runs -- --out DIR TAG N [zstrata args]
+//! Two options come first, before the command's own:
+//!     --card dgpu|igpu   the card whose level and profile are set: the RX 9070 XT (default) or
+//!                        the built-in Radeon 610M. With `igpu` the 9070 XT is never touched, and
+//!                        the zstrata arguments must name its Vulkan device (`--device N`).
+//!     --cpu GOVERNOR:EPP[:noboost]   the CPU setting for the whole command, e.g.
+//!                        `powersave:balance_performance`, `performance:performance:noboost`.
+//!
+//!     zig build runs -- [--card C] [--cpu S] --out DIR TAG N [zstrata args]
 //!         N full runs under the baseline, the card's default (level `auto`, profile 0), or
-//!         under `--profile P`, a stock profile compared against it: DIR/TAG1.csv .. TAGN.csv with their stderr beside them.
+//!         under `--profile P` / `--level L`, a stock profile or level compared against it:
+//!         DIR/TAG1.csv .. TAGN.csv with their stderr beside them.
 //!     zig build ab -- --out DIR --rounds N NAME -- ARGS A -- ARGS B
 //!         The two argument lists alternated N times under the same profile:
 //!         DIR/NAME-a1.csv, NAME-b1.csv, ... For `--try` variants: one program, both sides.
@@ -16,6 +25,9 @@
 //!         number, or CUSTOM lines separated by `;`): DIR/prof-TAG.csv.
 //!     zig build clkrun -- [zstrata args]
 //!         A run with the GPU clock (min/median/max MHz), load and power beside every row.
+//!     drive guard-check PID START
+//!         The dead-man timer's check (not for use by hand): when process PID with that start
+//!         time is gone, every CPU and card setting goes back to the host default.
 //!     zig build pstate -- RENDER_NODE SECONDS [PSTATE]
 //!         Hold an amdgpu stable pstate (default 4, peak) for SECONDS; no privilege needed.
 //!     zig build proftab -- FILES...
@@ -30,13 +42,15 @@ const findings = @import("findings.zig");
 const builtin = @import("builtin");
 const runs = @import("runs.zig");
 const surveys = @import("surveys.zig");
+const power = @import("power.zig");
 const linux = std.os.linux;
 
 const program = "zig-out/bin/zstrata";
 /// The baseline: the card's default profile. Everything else is compared against it.
 const baseline_profile = "0";
 const pci_vendor = 0x1002;
-const pci_device = 0x7550; // RX 9070 XT
+/// The two AMD cards, by `--card` name and PCI device id.
+const CardChoice = enum(u32) { dgpu = 0x7550, igpu = 0x13c0 };
 
 fn sleepMs(ms: u64) void {
     const req: linux.timespec = .{ .sec = @intCast(ms / 1000), .nsec = @intCast((ms % 1000) * 1_000_000) };
@@ -68,8 +82,14 @@ const Card = struct {
     dir: []const u8,
     /// ".../hwmon/hwmonM"
     hwmon: []const u8,
+    /// Whether the card offers power profiles (the iGPU does not).
+    profiles: bool,
 
-    fn find(io: std.Io, arena: std.mem.Allocator) !Card {
+    fn find(io: std.Io, arena: std.mem.Allocator, choice: CardChoice) !Card {
+        return try findId(io, arena, @backingInt(choice)) orelse runs.fail("no card with PCI id {x}:{x} ({t}) under /sys/class/drm", .{ pci_vendor, @backingInt(choice), choice });
+    }
+
+    fn findId(io: std.Io, arena: std.mem.Allocator, pci_device: u32) !?Card {
         for (0..8) |n| {
             const dir = try arena.print("/sys/class/drm/card{d}/device", .{n});
             const vendor = std.fmt.parseInt(u32, read(io, arena, try arena.print("{s}/vendor", .{dir})) orelse continue, 0) catch continue;
@@ -79,10 +99,12 @@ const Card = struct {
             defer hw.close(io);
             var it = hw.iterate();
             while (try it.next(io)) |e| {
-                if (std.mem.startsWith(u8, e.name, "hwmon")) return .{ .dir = dir, .hwmon = try arena.print("{s}/hwmon/{s}", .{ dir, e.name }) };
+                if (!std.mem.startsWith(u8, e.name, "hwmon")) continue;
+                const profiles = read(io, arena, try arena.print("{s}/pp_power_profile_mode", .{dir})) != null;
+                return .{ .dir = dir, .hwmon = try arena.print("{s}/hwmon/{s}", .{ dir, e.name }), .profiles = profiles };
             }
         }
-        runs.fail("no card with PCI id {x}:{x} under /sys/class/drm", .{ pci_vendor, pci_device });
+        return null;
     }
 
     fn write(card: Card, io: std.Io, arena: std.mem.Allocator, name: []const u8, value: []const u8) !void {
@@ -96,13 +118,32 @@ const Card = struct {
 
     /// `profile`: a profile number, or CUSTOM lines separated by `;`.
     fn setProfile(card: Card, io: std.Io, arena: std.mem.Allocator, profile: []const u8) !void {
+        if (!card.profiles) runs.fail("{s} offers no power profiles (use --profile none)", .{card.dir});
         var lines = std.mem.tokenizeScalar(u8, profile, ';');
         while (lines.next()) |line| try card.write(io, arena, "pp_power_profile_mode", std.mem.trim(u8, line, " "));
     }
 
-    fn restore(card: Card, io: std.Io, arena: std.mem.Allocator) void {
-        card.setLevel(io, arena, "auto") catch {}; // zsnag:ok nothing more can be done at exit
-        card.setProfile(io, arena, "0") catch {}; // zsnag:ok as above
+    /// Puts the card's defaults in the restore table (power.zig).
+    fn addRestore(card: Card, arena: std.mem.Allocator) !void {
+        power.addRestore(try arena.print("{s}/power_dpm_force_performance_level", .{card.dir}), "auto");
+        if (card.profiles) power.addRestore(try arena.print("{s}/pp_power_profile_mode", .{card.dir}), "0");
+    }
+
+    /// What differs from the card's defaults; empty when nothing does.
+    fn deviations(card: Card, io: std.Io, arena: std.mem.Allocator) ![]const u8 {
+        var out: std.Io.Writer.Allocating = .init(arena);
+        const level = read(io, arena, try arena.print("{s}/power_dpm_force_performance_level", .{card.dir})) orelse "?";
+        if (!std.mem.eql(u8, level, "auto")) try out.writer.print("{s}/power_dpm_force_performance_level={s}\n", .{ card.dir, level });
+        if (card.profiles) {
+            // The active profile is the line marked with `*`.
+            const modes = read(io, arena, try arena.print("{s}/pp_power_profile_mode", .{card.dir})) orelse "?";
+            var lines = std.mem.tokenizeScalar(u8, modes, '\n');
+            const active = while (lines.next()) |line| {
+                if (std.mem.findScalar(u8, line, '*') != null) break std.mem.trim(u8, line, " ");
+            } else "?";
+            if (!std.mem.startsWith(u8, active, "0 ")) try out.writer.print("{s}/pp_power_profile_mode active: {s}\n", .{ card.dir, active });
+        }
+        return out.written();
     }
 
     fn coreMhz(card: Card, io: std.Io, arena: std.mem.Allocator) f64 {
@@ -110,29 +151,6 @@ const Card = struct {
     }
 };
 
-// What the signal handler needs, as text it can hand to raw system calls.
-var restore_level_path: [128:0]u8 = @splat(0);
-var restore_profile_path: [128:0]u8 = @splat(0);
-
-fn restoreOnSignal(_: linux.SIG) callconv(.c) void {
-    inline for (.{ .{ &restore_level_path, "auto" }, .{ &restore_profile_path, "0" } }) |w| {
-        const fd = linux.open(w[0], .{ .ACCMODE = .WRONLY }, 0);
-        if (@as(isize, @bitCast(fd)) >= 0) {
-            _ = linux.write(@intCast(fd), w[1].ptr, w[1].len);
-            _ = linux.close(@intCast(fd));
-        }
-    }
-    linux.exit_group(130);
-}
-
-/// From here on Ctrl-C and a kill put the card back before the program ends.
-fn armRestore(card: Card) void {
-    _ = std.mem.printSentinel(&restore_level_path, "{s}/power_dpm_force_performance_level", .{card.dir}, 0) catch return;
-    _ = std.mem.printSentinel(&restore_profile_path, "{s}/pp_power_profile_mode", .{card.dir}, 0) catch return;
-    const act: linux.Sigaction = .{ .handler = .{ .handler = restoreOnSignal }, .mask = std.posix.sigemptyset(), .flags = 0 };
-    std.posix.sigaction(.INT, &act, null);
-    std.posix.sigaction(.TERM, &act, null);
-}
 
 /// Runs zstrata with `args`: its rows to `csv_path`, its progress to `err_path` (or nowhere).
 /// Returns its exit code, 255 when it ended any other way.
@@ -146,6 +164,8 @@ fn runTo(io: std.Io, arena: std.mem.Allocator, args: []const []const u8, csv_pat
     defer if (err) |f| f.close(io);
     var child = std.process.spawn(io, .{ .argv = argv.items, .stdout = .{ .file = csv }, .stderr = if (err) |f| .{ .file = f } else .ignore }) catch |e|
         runs.fail("{s}: {t} (build it first: zig build -Doptimize=ReleaseFast)", .{ program, e });
+    power.setChild(child);
+    defer power.clearChild();
     return switch (try child.wait(io)) {
         .exited => |code| code,
         else => 255,
@@ -158,11 +178,26 @@ fn surveyTo(io: std.Io, arena: std.mem.Allocator, stem: []const u8, suffix: []co
     const path = try arena.print("{s}{s}", .{ stem, suffix });
     var child = std.process.spawn(io, .{ .argv = &.{ program, "survey", "--read-only", "--out", path }, .stdout = .ignore, .stderr = .ignore }) catch |e|
         runs.fail("{s}: {t} (build it first: zig build -Doptimize=ReleaseFast)", .{ program, e });
+    power.setChild(child);
+    defer power.clearChild();
     const ok = switch (try child.wait(io)) {
         .exited => |code| code == 0,
         else => false,
     };
     if (!ok) std.debug.print("survey: {s} was not written\n", .{path});
+    try desktopTo(io, arena, stem, suffix);
+}
+
+/// What the owner's desktop is doing (programs on the card, locked or not, screen on or off),
+/// kept beside the survey: `STEM.desktop-start.txt` / `-end.txt`. Not fatal when it cannot be asked.
+fn desktopTo(io: std.Io, arena: std.mem.Allocator, stem: []const u8, survey_suffix: []const u8) !void {
+    const which = if (std.mem.eql(u8, survey_suffix, surveys.start_suffix)) "start" else "end";
+    const path = try arena.print("{s}.desktop-{s}.txt", .{ stem, which });
+    const r = std.process.run(arena, io, .{ .argv = &.{ "sudo", "/usr/local/sbin/sandbox-desktop", "status" } }) catch |e| {
+        std.debug.print("desktop: {s} was not written ({t})\n", .{ path, e });
+        return;
+    };
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = r.stdout });
 }
 
 /// The survey at the end of a set, and what it says against the one from the start: a setting
@@ -204,6 +239,7 @@ fn read2(io: std.Io, arena: std.mem.Allocator, path: []const u8) []const u8 {
 const Common = struct {
     out: []const u8 = "",
     profile: []const u8 = baseline_profile,
+    level: []const u8 = "auto",
     rounds: usize = 3,
     rest: []const []const u8 = &.{},
 
@@ -213,14 +249,14 @@ const Common = struct {
         var i: usize = 0;
         while (i < args.len) : (i += 1) {
             const a = args[i];
-            const takes = std.mem.eql(u8, a, "--out") or std.mem.eql(u8, a, "--profile") or std.mem.eql(u8, a, "--rounds");
+            const takes = std.mem.eql(u8, a, "--out") or std.mem.eql(u8, a, "--profile") or std.mem.eql(u8, a, "--level") or std.mem.eql(u8, a, "--rounds");
             if (!takes or rest.items.len != 0) {
                 try rest.append(arena, a);
                 continue;
             }
             i += 1;
             if (i >= args.len) runs.fail("{s} needs a value", .{a});
-            if (std.mem.eql(u8, a, "--out")) c.out = args[i] else if (std.mem.eql(u8, a, "--profile")) c.profile = args[i] else c.rounds = std.fmt.parseInt(usize, args[i], 10) catch runs.fail("--rounds {s}: not a number", .{args[i]});
+            if (std.mem.eql(u8, a, "--out")) c.out = args[i] else if (std.mem.eql(u8, a, "--profile")) c.profile = args[i] else if (std.mem.eql(u8, a, "--level")) c.level = args[i] else c.rounds = std.fmt.parseInt(usize, args[i], 10) catch runs.fail("--rounds {s}: not a number", .{args[i]});
         }
         c.rest = rest.items;
         return c;
@@ -231,10 +267,12 @@ const Common = struct {
         std.Io.Dir.cwd().createDirPath(io, c.out) catch |e| runs.fail("{s}: {t}", .{ c.out, e });
     }
 
-    /// Sets the profile (unless `none`) and waits for the card to take it.
+    /// Sets the level and the profile (unless `none`, or the card has no profiles and the
+    /// baseline was asked for) and waits for the card to take them.
     fn apply(c: Common, card: Card, io: std.Io, arena: std.mem.Allocator) !void {
-        if (std.mem.eql(u8, c.profile, "none")) return;
-        try card.setProfile(io, arena, c.profile);
+        try card.setLevel(io, arena, c.level);
+        const skip = std.mem.eql(u8, c.profile, "none") or (!card.profiles and std.mem.eql(u8, c.profile, baseline_profile));
+        if (!skip) try card.setProfile(io, arena, c.profile);
         sleepMs(5000);
     }
 };
@@ -383,6 +421,8 @@ fn cmdClkrun(io: std.Io, arena: std.mem.Allocator, card: Card, args: []const []c
     try argv.appendSlice(arena, args);
     var child = std.process.spawn(io, .{ .argv = argv.items, .stdout = .ignore, .stderr = .pipe }) catch |e|
         runs.fail("{s}: {t} (build it first: zig build -Doptimize=ReleaseFast)", .{ program, e });
+    power.setChild(child);
+    defer power.clearChild();
     var buf: [4096]u8 = undefined;
     var progress = child.stderr.?.readerStreaming(io, &buf);
     var last = nowNs(io);
@@ -489,7 +529,66 @@ fn cmdProftab(io: std.Io, arena: std.mem.Allocator, files: []const []const u8) !
     return 0;
 }
 
-const Command = enum { runs, ab, profiles, clkrun, pstate, proftab };
+const Command = enum { runs, ab, profiles, clkrun, pstate, proftab, @"guard-check" };
+
+/// The dead-man timer's check: when the guarded process is gone, every setting back to the
+/// default, checked, and the timer stopped. Its output goes to the user journal.
+fn cmdGuardCheck(io: std.Io, arena: std.mem.Allocator, args: []const []const u8) !u8 {
+    if (args.len != 2) runs.fail("usage: guard-check PID START", .{});
+    const pid = std.fmt.parseInt(i32, args[0], 10) catch runs.fail("PID: {s} is not a number", .{args[0]});
+    if (power.startTime(io, arena, pid)) |start| {
+        if (std.mem.eql(u8, start, args[1])) return 0; // still running
+    }
+    const dirs = try power.policyDirs(io, arena);
+    try power.addCpuDefaults(arena, dirs);
+    var cards: std.ArrayList(Card) = .empty;
+    for ([_]CardChoice{ .dgpu, .igpu }) |choice| {
+        if (try Card.findId(io, arena, @backingInt(choice))) |card| {
+            try card.addRestore(arena);
+            try cards.append(arena, card);
+        }
+    }
+    power.restoreAll();
+    var left = try power.cpuDeviations(io, arena, dirs);
+    for (cards.items) |card| left = try arena.print("{s}{s}", .{ left, try card.deviations(io, arena) });
+    std.debug.print("guard-check: process {d} is gone; defaults written; {s}\n", .{ pid, if (left.len == 0) "all at the defaults" else left });
+    power.disarmDeadMan(io, arena, try power.deadManUnit(arena, pid));
+    return if (left.len == 0) 0 else 1;
+}
+
+/// The options that come before a command's own: `--card` and `--cpu`.
+const Global = struct {
+    card: CardChoice = .dgpu,
+    cpu: ?power.Setting = null,
+    rest: []const []const u8,
+
+    fn parse(args: []const []const u8) Global {
+        var g: Global = .{ .rest = args };
+        while (g.rest.len >= 2) {
+            if (std.mem.eql(u8, g.rest[0], "--card")) {
+                g.card = std.meta.stringToEnum(CardChoice, g.rest[1]) orelse runs.fail("--card {s}: dgpu or igpu", .{g.rest[1]});
+            } else if (std.mem.eql(u8, g.rest[0], "--cpu")) {
+                g.cpu = power.Setting.parse(g.rest[1]) orelse runs.fail("--cpu {s}: GOVERNOR:EPP[:noboost]", .{g.rest[1]});
+            } else break;
+            g.rest = g.rest[2..];
+        }
+        return g;
+    }
+};
+
+/// Every setting back to the default, then a check that says what is not.
+fn finish(io: std.Io, arena: std.mem.Allocator, card: Card, dirs: ?[]const []const u8, unit: []const u8) !bool {
+    power.restoreAll();
+    var left = try card.deviations(io, arena);
+    if (dirs) |d| left = try arena.print("{s}{s}", .{ left, try power.cpuDeviations(io, arena, d) });
+    power.disarmDeadMan(io, arena, unit);
+    if (left.len == 0) {
+        std.debug.print("restored: {s} level auto{s}{s}\n", .{ card.dir, if (card.profiles) ", profile 0" else "", if (dirs != null) "; CPU governor/EPP performance, min 603379, max 5271622, boost 1 (checked)" else "" });
+        return true;
+    }
+    std.debug.print("NOT at the defaults after restore:\n{s}", .{left});
+    return false;
+}
 
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
@@ -497,23 +596,42 @@ pub fn main(init: std.process.Init) !void {
     findings.init(init.environ_map);
     const argv = try init.minimal.args.toSlice(arena);
     const command = (if (argv.len > 1) std.meta.stringToEnum(Command, argv[1]) else null) orelse
-        runs.fail("usage: drive <runs|ab|profiles|clkrun|pstate|proftab> ...   (see tools/drive.zig)", .{});
-    const args = argv[2..];
-    if (command == .proftab) std.process.exit(try cmdProftab(io, arena, args));
+        runs.fail("usage: drive [--card dgpu|igpu] [--cpu GOVERNOR:EPP[:noboost]] <runs|ab|profiles|clkrun|pstate|proftab> ...   (see tools/drive.zig)", .{});
+    if (command == .proftab) std.process.exit(try cmdProftab(io, arena, argv[2..]));
     if (builtin.os.tag != .linux) runs.fail("{t}: Linux with an amdgpu card only", .{command});
-    const card = try Card.find(io, arena);
-    armRestore(card);
-    defer card.restore(io, arena);
+    if (command == .@"guard-check") std.process.exit(try cmdGuardCheck(io, arena, argv[2..]));
+    const g = Global.parse(argv[2..]);
+    const args = g.rest;
+    const card = try Card.find(io, arena, g.card);
+    if (g.card == .igpu and command != .pstate) {
+        for (args) |a| {
+            if (std.mem.eql(u8, a, "--device")) break;
+        } else runs.fail("--card igpu: name its Vulkan device in the zstrata arguments too (--device N)", .{});
+    }
+    // The restore table first, then the dead-man timer, then the signals; only then a change.
+    try card.addRestore(arena);
+    const dirs: ?[]const []const u8 = if (g.cpu != null) try power.policyDirs(io, arena) else null;
+    if (dirs) |d| try power.addCpuDefaults(arena, d);
+    const unit = power.armDeadMan(io, arena) catch |e| runs.fail("dead-man timer not armed ({t}): nothing changed", .{e});
+    power.armSignals();
+    if (g.cpu) |s| {
+        power.applyCpu(io, arena, dirs.?, s) catch |e| {
+            _ = try finish(io, arena, card, dirs, unit);
+            runs.fail("--cpu {s}:{s}: {t}", .{ s.governor, s.epp, e });
+        };
+        std.debug.print("cpu: governor {s}, EPP {s}, boost {s} on {d} policies\n", .{ s.governor, s.epp, if (s.boost) "on" else "off", dirs.?.len });
+        sleepMs(2000);
+    }
     const code = switch (command) {
         .runs => try cmdRuns(io, arena, card, args),
         .ab => try cmdAb(io, arena, card, args),
         .profiles => try cmdProfiles(io, arena, card, args),
         .clkrun => try cmdClkrun(io, arena, card, args),
         .pstate => try cmdPstate(io, arena, card, args),
-        .proftab => unreachable,
+        .proftab, .@"guard-check" => unreachable,
     };
-    card.restore(io, arena);
-    std.process.exit(code);
+    const restored = try finish(io, arena, card, dirs, unit);
+    std.process.exit(if (restored) code else @max(code, 3));
 }
 
 test "drive: options stop at the first plain argument" {
@@ -533,6 +651,15 @@ test "drive: the amdgpu context request is 16 bytes, as the ioctl number says" {
     try std.testing.expectEqual(@as(u32, 16), (drm_ioctl_amdgpu_ctx >> 16) & 0x3fff);
 }
 
+test "drive: --card and --cpu come before the command's own options" {
+    const g = Global.parse(&.{ "--card", "igpu", "--cpu", "powersave:power", "--out", "d" });
+    try std.testing.expectEqual(CardChoice.igpu, g.card);
+    try std.testing.expectEqualStrings("power", g.cpu.?.epp);
+    try std.testing.expectEqual(@as(usize, 2), g.rest.len);
+    try std.testing.expectEqual(CardChoice.dgpu, Global.parse(&.{ "--out", "d" }).card);
+}
+
 test {
     _ = runs;
+    _ = power;
 }
