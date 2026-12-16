@@ -691,7 +691,7 @@ pub const Survey = struct {
     }
 };
 
-/// The survey of this machine. Off Linux only what Vulkan says is known (PLAN.md, S-4).
+/// The survey of this machine. Off Linux only what Vulkan says is known (plans/zstrata/PLAN.md, S-4).
 /// `with_poke`: also try every setting once (`Survey.poke`). A survey kept beside a run is made
 /// without it: it records the settings the run saw, and a poke would touch them.
 pub fn ofThisMachine(io: std.Io, arena: std.mem.Allocator, tested: Tested, with_poke: bool) ![]const Line {

@@ -52,7 +52,7 @@ LGPL. Each file's header says which applies.
   outside it (pinned Vulkan bindings); the pool's and the radix sort's fixes from the Linux line
   apply to every machine; `radix` skips a digit every item shares and takes over zarbor's AUC
   and profile sorts (`f32Key`); folding (`zig build fold`, STAMP, `addStampCheck`); notes go to
-  stderr unless the program sets `log.sink`. The plan: `docs/archive/LIBRARY-PLAN.md`.
+  stderr unless the program sets `log.sink`. The plan: `plans/zstrata/archive/LIBRARY-PLAN.md`.
 - **0.2.0** (2026-11-25): `report.progress` defaults to off in any test build; the Vulkan
   loader's notes are dropped unless `gpu.show_loader_notes` is set.
 - **0.1.0** (2026-11-19): the hardware map plus the library module (`Pool`, `simd`, `sort`).

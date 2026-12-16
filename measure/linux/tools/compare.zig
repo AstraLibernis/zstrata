@@ -5,7 +5,7 @@
 //!
 //!     zig build gate    -- BEFORE... -- AFTER...        rows that moved beyond run-to-run noise
 //!     zig build cmp     -- REFERENCE... -- OURS...      per-row medians, how far the reference is ahead
-//!     zig build ceiling -- REFERENCE... -- OURS...      is the ceiling target met (docs/PLAN.md)?
+//!     zig build ceiling -- REFERENCE... -- OURS...      is the ceiling target met (plans/zstrata/PLAN.md)?
 //!
 //!     zig build archive                                 is every kept run in the era log?
 //!

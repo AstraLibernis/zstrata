@@ -41,7 +41,7 @@
 //! `fast` (zstrata not built ReleaseFast) also stops the set (exit 5).
 //!
 //! `--profile none` leaves the profile alone. zstrata only selects settings the card or driver
-//! ships (docs/PLAN.md, "What zstrata does and does not do"); the hand-written CUSTOM line of
+//! ships (plans/zstrata/PLAN.md, "What zstrata does and does not do"); the hand-written CUSTOM line of
 //! runs 41-56 ("6 0 0 4 3300 4 800 4587520 -65536 0") is history and no longer a default. The program run is `zig-out/bin/zstrata` (build it with -Doptimize=ReleaseFast first).
 
 const std = @import("std");

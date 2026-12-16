@@ -82,7 +82,7 @@ the thread pool and the vector helpers.
 - **Status (2026-12-09):** stages S0-S14 done; S14 (one implementation per job, counters over
   time, a real workload) closed 2026-12-08. Not started: run the newer rows on Linux; apply the
   playbook to other projects as each is worked on; repeat the map on another day. The build
-  log of every stage is archived in [`docs/archive/PLAN.md`](docs/archive/PLAN.md). Status lives
+  log of every stage is archived in `plans/zstrata/archive/windows-PLAN.md`. Status lives
   here only.
 - Lab work done with the suite (hypotheses and verdicts, findings, the speed playbook, machine
   settings, raw runs) is kept outside this repo, in a separate lab notebook: zstrata is the

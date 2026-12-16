@@ -37,7 +37,7 @@ zig-out/bin/zstrata --device-info    # which driver answers, compute limits, hea
 zig-out/bin/zstrata gpu --list-stats # the per-shader statistics this driver reports
 ```
 
-- Plan and progress: [`docs/PLAN.md`](docs/PLAN.md)
+- Plan and progress: `plans/zstrata/PLAN.md`, outside this repository (since 2026-12-16 every plan lives in the owner's central plans folder, `plans/zstrata/` there)
 - **Survey:** `zig-out/bin/zstrata survey [--out FILE]` asks the devices what they are, the mode
   each is in, what it offers and how each setting is set, then writes every value named for a
   setting once, notes the device's answer and puts it back (`--read-only` skips the writes).
@@ -61,7 +61,7 @@ zig-out/bin/zstrata gpu --list-stats # the per-shader statistics this driver rep
 - Two sets of runs against each other (`tools/compare.zig`): `zig build gate -- BEFORE... --
   AFTER...` (rows that moved beyond run-to-run noise), `zig build cmp -- REFERENCE... -- OURS...`
   (per-row medians), `zig build ceiling -- REFERENCE... -- OURS...` (is the ceiling target of
-  `docs/PLAN.md` met), `zig build archive` (is every kept run in the era log; part of
+  `plans/zstrata/PLAN.md` met), `zig build archive` (is every kept run in the era log; part of
   `zig build test`)
 
 Runs on Linux and Windows from the same source; OS-specific calls sit behind

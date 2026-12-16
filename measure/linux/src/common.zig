@@ -11,7 +11,7 @@ const report = @import("report.zig");
 /// Variants under test (PLAN S10 step 3), switched on with `--try a,b`: one program runs both
 /// sides of an A/B, because two builds of the same code can differ by more than the change
 /// (../zstrata-findings/measurements.md, "Shared timing code"). Each is removed once decided.
-/// None open now. `chase-settle` was removed 2026-12-15 after the screen-on A/B (PLAN.md,
+/// None open now. `chase-settle` was removed 2026-12-15 after the screen-on A/B (plans/zstrata/PLAN.md,
 /// "Screen-on session" item 1).
 pub const Tries = struct {};
 pub var tries: Tries = .{};
