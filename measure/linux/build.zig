@@ -131,7 +131,7 @@ pub fn build(b: *std.Build) void {
 /// The measuring program's module. `lib` is the `zstrata` module for the same target: the
 /// program reaches the pool, simd and mem through it, as other projects do, so no file is in
 /// two modules.
-fn rootModule(b: *std.Build, vulkan: *std.Build.Module, lib: *std.Build.Module, gpu: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, tsan: bool) *std.Build.Module {
+fn rootModule(b: *std.Build, vulkan: *std.Build.Module, lib: *std.Build.Module, gpu: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize, tsan: bool) *std.Build.Module {
     // libc so std.DynLib uses the system dlopen: the loader and the RADV driver it pulls in are
     // ordinary glibc shared objects.
     const mod = b.createModule(.{

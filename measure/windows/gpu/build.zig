@@ -33,7 +33,7 @@ pub fn build(b: *std.Build) void {
     b.step("test", "Run the GPU module's tests (needs the GPU and the validation layer)").dependOn(&tests.step);
 }
 
-fn rootModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) ?*std.Build.Module {
+fn rootModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize) ?*std.Build.Module {
     const suite = b.dependency("suite", .{ .target = target, .optimize = optimize });
     const core = suite.module("core");
     const vulkan = suite.module("vulkan");
@@ -59,7 +59,9 @@ fn rootModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
 /// shaders/<name>.comp -> SPIR-V with the persisted glslc, importable as "<name>.spv".
 fn compileShader(b: *std.Build, name: []const u8) std.Build.LazyPath {
     const prefix = vulkanPrefix(b) orelse @panic("set USERPROFILE or VKPREFIX to find glslc");
-    const glslc = b.addSystemCommand(&.{ b.fmt("{s}/bin/glslc.exe", .{prefix}), "--target-env=vulkan1.3", "-O", "-o" });
+    // The machine running the build names the program: glslc.exe on Windows, glslc on Linux (a cross-build there).
+    const exe = b.fmt("{s}/bin/glslc{s}", .{ prefix, b.graph.host.result.exeFileExt() });
+    const glslc = b.addSystemCommand(&.{ exe, "--target-env=vulkan1.3", "-O", "-o" });
     const spv = glslc.addOutputFileArg(b.fmt("{s}.spv", .{name}));
     glslc.addFileArg(b.path(b.fmt("shaders/{s}.comp", .{name})));
     for (shader_includes) |inc| glslc.addFileInput(b.path(b.fmt("shaders/{s}", .{inc})));
@@ -67,10 +69,12 @@ fn compileShader(b: *std.Build, name: []const u8) std.Build.LazyPath {
 }
 
 /// Where glslc lives: `$VKPREFIX`, else the shaderc junction `%USERPROFILE%\.local\shaderc`
-/// (the GPU driver ships the Vulkan loader).
+/// (the GPU driver ships the Vulkan loader); when cross-building on Linux, the persisted Vulkan
+/// stack `~/.local/vulkan/usr`, as measure/linux/build.zig finds it.
 fn vulkanPrefix(b: *std.Build) ?[]const u8 {
     const env = &b.graph.environ_map;
     if (env.get("VKPREFIX")) |p| return p;
+    if (b.graph.host.result.os.tag != .windows) return b.fmt("{s}/.local/vulkan/usr", .{env.get("HOME") orelse return null});
     return b.fmt("{s}/.local/shaderc", .{env.get("USERPROFILE") orelse return null});
 }
 
