@@ -657,15 +657,15 @@ fn cmdPstate(io: std.Io, arena: std.mem.Allocator, card: Card, args: []const []c
 
 /// The rows `proftab` shows: "device,probe,variant,x,y".
 const proftab_rows = [_][]const u8{
-    "cross,chain-long,gpu-kernel,1000,0",   "cross,chain-long,gpu-kernel,1000000,0", "cross,chain-long,gpu-kernel,10000000,0",
-    "cross,chains,gpu-kernel,1,0",          "cross,chains,gpu-kernel,1048576,0",     "cross,chains,gpu-resident,1,0",
-    "cross,nets,gpu-kernel,64,0",           "cross,nets,gpu-kernel,4096,0",          "cross,nets,gpu-resident,64,0",
-    "gpu,chase,scalar,4096,0",              "gpu,chase,scalar,1048576,0",            "gpu,chase,vector,8388608,0",
-    "gpu,chase,scalar,134217728,0",         "gpu,chase,vector,134217728,0",          "gpu,chase,scalar,536870912,0",
-    "gpu,chase,vector,536870912,0",         "gpu,lds,read-fp32,1,0",                 "link,roundtrip,empty-resubmit,0,0",
-    "link,roundtrip,tiny-dispatch-readback,4,0", "link,wait,long-block-wall,0,0",    "link,upload,staged,4096,0",
-    "link,upload,staged,1048576,0",         "link,upload,staged,1073741824,0",       "link,upload,direct-write,1073741824,0",
-    "link,download,staged,1073741824,0",    "link,download,staged,1048576,0",
+    "cross,chain-long,gpu-kernel,1000,0",        "cross,chain-long,gpu-kernel,1000000,0", "cross,chain-long,gpu-kernel,10000000,0",
+    "cross,chains,gpu-kernel,1,0",               "cross,chains,gpu-kernel,1048576,0",     "cross,chains,gpu-resident,1,0",
+    "cross,nets,gpu-kernel,64,0",                "cross,nets,gpu-kernel,4096,0",          "cross,nets,gpu-resident,64,0",
+    "gpu,chase,scalar,4096,0",                   "gpu,chase,scalar,1048576,0",            "gpu,chase,vector,8388608,0",
+    "gpu,chase,scalar,134217728,0",              "gpu,chase,vector,134217728,0",          "gpu,chase,scalar,536870912,0",
+    "gpu,chase,vector,536870912,0",              "gpu,lds,read-fp32,1,0",                 "link,roundtrip,empty-resubmit,0,0",
+    "link,roundtrip,tiny-dispatch-readback,4,0", "link,wait,long-block-wall,0,0",         "link,upload,staged,4096,0",
+    "link,upload,staged,1048576,0",              "link,upload,staged,1073741824,0",       "link,upload,direct-write,1073741824,0",
+    "link,download,staged,1073741824,0",         "link,download,staged,1048576,0",
 };
 /// The Windows runs `proftab` shows beside the others, by their names in the findings folder.
 const windows_reference = [_][]const u8{ "runs/run23-windows.csv", "runs/run24-windows.csv", "runs/run25-windows.csv", "runs/run26-windows.csv" };

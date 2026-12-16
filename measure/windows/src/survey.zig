@@ -27,10 +27,10 @@ fn surveyCpu(w: *std.Io.Writer) !void {
     try w.print("  offers    ", .{});
     if (builtin.cpu.arch == .x86_64) {
         const feats = [_]struct { std.Target.x86.Feature, []const u8 }{
-            .{ .sse4_2, "sse4.2" },   .{ .avx, "avx" },           .{ .avx2, "avx2" },         .{ .fma, "fma" },
-            .{ .f16c, "f16c" },       .{ .avx512f, "avx512f" },   .{ .avx512bw, "avx512bw" }, .{ .avx512vl, "avx512vl" },
-            .{ .avx512vnni, "vnni" }, .{ .avx512bf16, "bf16" },   .{ .avx512fp16, "fp16" },   .{ .amx_tile, "amx" },
-            .{ .bmi2, "bmi2" },       .{ .popcnt, "popcnt" },     .{ .sha, "sha" },           .{ .aes, "aes" },
+            .{ .sse4_2, "sse4.2" },   .{ .avx, "avx" },         .{ .avx2, "avx2" },         .{ .fma, "fma" },
+            .{ .f16c, "f16c" },       .{ .avx512f, "avx512f" }, .{ .avx512bw, "avx512bw" }, .{ .avx512vl, "avx512vl" },
+            .{ .avx512vnni, "vnni" }, .{ .avx512bf16, "bf16" }, .{ .avx512fp16, "fp16" },   .{ .amx_tile, "amx" },
+            .{ .bmi2, "bmi2" },       .{ .popcnt, "popcnt" },   .{ .sha, "sha" },           .{ .aes, "aes" },
         };
         for (feats) |f| if (builtin.cpu.has(.x86, f[0])) try w.print(" {s}", .{f[1]});
     } else if (builtin.cpu.arch.isAARCH64()) {

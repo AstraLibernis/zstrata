@@ -20,8 +20,7 @@ const host = @import("zstrata").host;
 const report = @import("../report.zig");
 const Pool = @import("zstrata").Pool;
 
-test {
-}
+test {}
 
 const target_ns = 25e6;
 const reps = 5;

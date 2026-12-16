@@ -213,10 +213,10 @@ pub fn armDeadMan(io: std.Io, arena: std.mem.Allocator) ![]const u8 {
     const n = try std.Io.Dir.cwd().readLink(io, "/proc/self/exe", &exe_buf);
     const unit = try deadManUnit(arena, pid);
     const r = try std.process.run(arena, io, .{ .argv = &.{
-        "systemd-run",                         "--user",                "--quiet",
-        try arena.print("--unit={s}", .{unit}), "--on-active=10s",       "--on-unit-active=10s",
-        "--timer-property=AccuracySec=1s",     exe_buf[0..n],           "guard-check",
-        try arena.print("{d}", .{pid}),        start,
+        "systemd-run",                          "--user",          "--quiet",
+        try arena.print("--unit={s}", .{unit}), "--on-active=10s", "--on-unit-active=10s",
+        "--timer-property=AccuracySec=1s",      exe_buf[0..n],     "guard-check",
+        try arena.print("{d}", .{pid}),         start,
     } });
     const ok = switch (r.term) {
         .exited => |code| code == 0,

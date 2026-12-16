@@ -388,11 +388,16 @@ test "fromStrata finds the usable layer edges in zstrata's chase sweep (this tab
 test "a point caught between two layers does not start a false layer" {
     const os: Caches = .{ .l1d = 48 << 10, .l2 = 1280 << 10, .l3 = 8 << 20 };
     const pts = [_]Pt{
-        .{ .x = 16 << 10, .ns = 1.2 },  .{ .x = 32 << 10, .ns = 1.2 },   .{ .x = 48 << 10, .ns = 1.25 },
+        .{ .x = 16 << 10, .ns = 1.2 }, .{ .x = 32 << 10, .ns = 1.2 }, .{ .x = 48 << 10, .ns = 1.25 },
         .{ .x = 56 << 10, .ns = 2.4 }, // half in L1: transitional
-        .{ .x = 96 << 10, .ns = 3.4 },  .{ .x = 512 << 10, .ns = 4.2 },  .{ .x = 1 << 20, .ns = 4.7 },
-        .{ .x = 1536 << 10, .ns = 9.0 }, .{ .x = 3 << 20, .ns = 12.0 }, .{ .x = 4 << 20, .ns = 13.0 },
-        .{ .x = 6 << 20, .ns = 19.0 },  .{ .x = 64 << 20, .ns = 115.0 },
+        .{ .x = 96 << 10, .ns = 3.4 },
+        .{ .x = 512 << 10, .ns = 4.2 },
+        .{ .x = 1 << 20, .ns = 4.7 },
+        .{ .x = 1536 << 10, .ns = 9.0 },
+        .{ .x = 3 << 20, .ns = 12.0 },
+        .{ .x = 4 << 20, .ns = 13.0 },
+        .{ .x = 6 << 20, .ns = 19.0 },
+        .{ .x = 64 << 20, .ns = 115.0 },
     };
     const c = edges(&pts, os);
     try std.testing.expect(c.measured);

@@ -104,11 +104,11 @@ fn surveyDevice(gpa: std.mem.Allocator, vki: vk.InstanceWrapper, p: vk.PhysicalD
     const cv = driver.conformance_version;
     try w.print("device {d}   {s}\n", .{ index, std.mem.sliceTo(&props.device_name, 0) });
     try w.print("  is         {s} {s}, driver {s} {s} ({s}), Vulkan {d}.{d}.{d}, conformance {d}.{d}.{d}\n", .{
-        vendorName(props.vendor_id),                tag(props.device_type),
-        std.mem.sliceTo(&driver.driver_name, 0),    std.mem.sliceTo(&driver.driver_info, 0),
-        tag(driver.driver_id),                      (av >> 22) & 0x7f,
-        (av >> 12) & 0x3ff,                         av & 0xfff,
-        cv.major,                                   cv.minor,
+        vendorName(props.vendor_id),             tag(props.device_type),
+        std.mem.sliceTo(&driver.driver_name, 0), std.mem.sliceTo(&driver.driver_info, 0),
+        tag(driver.driver_id),                   (av >> 22) & 0x7f,
+        (av >> 12) & 0x3ff,                      av & 0xfff,
+        cv.major,                                cv.minor,
         cv.subminor,
     });
     if (av < vk.API_VERSION_1_3.toU32()) {
@@ -170,9 +170,9 @@ fn surveyDevice(gpa: std.mem.Allocator, vki: vk.InstanceWrapper, p: vk.PhysicalD
 
     // Number types for shader arithmetic, and the matrix units.
     try w.print("  numbers    fp16 {s}, int8 {s}, int16 {s}, fp64 {s}, int64 {s}, bf16 {s}, fp8 {s}, float atomic add (buffer) {s}\n", .{
-        yes(f12.shader_float_16),                         yes(f12.shader_int_8),
-        yes(core.shader_int_16),                          yes(core.shader_float_64),
-        yes(core.shader_int_64),                          if (has_bf16) yes(bf16.shader_b_float_16_type) else "no",
+        yes(f12.shader_float_16),                     yes(f12.shader_int_8),
+        yes(core.shader_int_16),                      yes(core.shader_float_64),
+        yes(core.shader_int_64),                      if (has_bf16) yes(bf16.shader_b_float_16_type) else "no",
         if (has_f8) yes(f8.shader_float_8) else "no", if (has_atomic) yes(atomic.shader_buffer_float_32_atomic_add) else "no",
     });
     var coop_16 = false;

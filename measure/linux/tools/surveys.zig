@@ -125,9 +125,8 @@ test "surveys: what is said about two sets" {
     };
     // The same set at its end, after the card slept: the level still reads high.
     const lost = [_]survey.Line{
-        custom[0], custom[1],
-        .{ .device = card, .setting = "clock/memory", .kind = .state, .now = "0: 96Mhz" },
-        .{ .device = card, .setting = "power-level-in-force", .kind = .state, .now = "no: the level reads high, the memory clock is on step 0 of 5 (0: 96Mhz)" },
+        custom[0],                                                                         custom[1],
+        .{ .device = card, .setting = "clock/memory", .kind = .state, .now = "0: 96Mhz" }, .{ .device = card, .setting = "power-level-in-force", .kind = .state, .now = "no: the level reads high, the memory clock is on step 0 of 5 (0: 96Mhz)" },
     };
     const vr = [_]survey.Line{
         .{ .device = card, .setting = "power-profile", .kind = .setting, .now = "4 VR" },
