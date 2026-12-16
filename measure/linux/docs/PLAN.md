@@ -307,8 +307,9 @@ COMPUTE is close to the default; **profile 4 (VR) on level `auto` is the best st
    the restore table first (`power.fail`); (b) the card takes a profile number it does not
    have (99) without an error and then marks no profile, so the run went on under none; the
    profile is now read back and a mismatch fails ("profile 99 not taken: the card marks
-   "none marked" active", card at auto/0 at once). Still open: drive runs whatever
-   `zig-out/bin/zstrata` is, a Debug build too (seen 2026-12-16: 47 rows, zeros); not guarded.
+   "none marked" active", card at auto/0 at once). A Debug zstrata ran under drive
+   (47 rows, zeros): since 2026-12-16 (loose-ends W8) a run whose `meta,optimize` row is not
+   `fast` stops the set (exit 5); live: a Debug build refused after its first run, ReleaseFast passed.
 Still proposed, waiting for the owner:
 3. `src/meta.zig`: clocks under load, not only at idle, so a lost level shows in the run.
 4. Screen-on session: one more item, the three full sets (default, COMPUTE, VR) repeated

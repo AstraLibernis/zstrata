@@ -37,7 +37,8 @@
 //! setting to the end, the card's level file and memory clock table are read every 2 s, which
 //! also keeps the card from runtime-suspending (after a suspend `high` reads `high` but no longer
 //! holds). A run whose polls do not fit the level asked FAILS with the reason, and the set stops
-//! there (exit 4); every poll is kept in `STEM.level.tsv`.
+//! there (exit 4); every poll is kept in `STEM.level.tsv`. A run whose `meta,optimize` row is not
+//! `fast` (zstrata not built ReleaseFast) also stops the set (exit 5).
 //!
 //! `--profile none` leaves the profile alone. zstrata only selects settings the card or driver
 //! ships (docs/PLAN.md, "What zstrata does and does not do"); the hand-written CUSTOM line of
@@ -267,6 +268,29 @@ const Poller = struct {
 
 /// The exit code of a set the level guard stopped.
 const guard_failed = 4;
+/// The exit code of a set stopped because zstrata was not built ReleaseFast.
+const not_fast = 5;
+
+/// The build zstrata ran as, from its `meta,optimize` row (`fast`, `debug`, `safe`, `small`);
+/// null when the run wrote no such row.
+fn optimizeOf(csv: []const u8) ?[]const u8 {
+    var lines = std.mem.tokenizeScalar(u8, csv, '\n');
+    while (lines.next()) |line| {
+        if (!std.mem.startsWith(u8, line, "meta,optimize,")) continue;
+        var it = std.mem.splitScalar(u8, line["meta,optimize,".len..], ',');
+        return it.first();
+    }
+    return null;
+}
+
+/// Whether a run's rows come from a ReleaseFast zstrata; says why not. Found 2026-12-16: a Debug
+/// build ran under drive without complaint (47 rows, values near zero, exit 0).
+fn ranFast(io: std.Io, arena: std.mem.Allocator, name: []const u8, csv_path: []const u8) bool {
+    const mode = optimizeOf(read2(io, arena, csv_path)) orelse "no meta,optimize row";
+    if (std.mem.eql(u8, mode, "fast")) return true;
+    std.debug.print("{s}: zstrata is not a ReleaseFast build ({s}): rebuild with zig build -Doptimize=ReleaseFast; the set stops here\n", .{ name, mode });
+    return false;
+}
 
 /// Runs zstrata with `args`: its rows to `csv_path`, its progress to `err_path` (or nowhere).
 /// Returns its exit code, 255 when it ended any other way.
@@ -415,6 +439,10 @@ fn cmdRuns(io: std.Io, arena: std.mem.Allocator, card: Card, poll: *Poller, args
         const exit = try runTo(io, arena, zargs.items, csv, try arena.print("{s}/{s}.err", .{ c.out, name }));
         try summary(io, arena, name, exit, csv, @as(f64, @floatFromInt(nowNs(io) - t0)) / 1e9);
         worst = @max(worst, exit);
+        if (!ranFast(io, arena, name, csv)) {
+            worst = @max(worst, not_fast);
+            break;
+        }
         if (!try poll.judge(arena, name, c.level, from)) {
             worst = @max(worst, guard_failed);
             break;
@@ -448,6 +476,10 @@ fn cmdAb(io: std.Io, arena: std.mem.Allocator, card: Card, poll: *Poller, args: 
             const exit = try runTo(io, arena, side, csv, null);
             try summary(io, arena, name, exit, csv, @as(f64, @floatFromInt(nowNs(io) - t0)) / 1e9);
             worst = @max(worst, exit);
+            if (!ranFast(io, arena, name, csv)) {
+                worst = @max(worst, not_fast);
+                break :rounds;
+            }
             if (!try poll.judge(arena, name, c.level, from)) {
                 worst = @max(worst, guard_failed);
                 break :rounds;
@@ -497,9 +529,11 @@ fn cmdProfiles(io: std.Io, arena: std.mem.Allocator, card: Card, poll: *Poller, 
         try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = all.items });
         std.debug.print("   {s}: {d} lines\n", .{ path, std.mem.countScalar(u8, all.items, '\n') });
         // The 20 s wait is inside the window too: the card must hold the level idle as well.
-        const held = try poll.judge(arena, tag, level, from);
+        const fast = ranFast(io, arena, tag, path);
+        const held = fast and try poll.judge(arena, tag, level, from);
         try poll.keep(io, arena, stem, from);
         try surveyEnd(io, arena, stem);
+        if (!fast) return not_fast;
         if (!held) return guard_failed;
     }
     return 0;
@@ -788,6 +822,15 @@ test "drive: options stop at the first plain argument" {
     // After TAG everything belongs to zstrata, also an --out.
     try std.testing.expectEqual(@as(usize, 6), c.rest.len);
     try std.testing.expectEqualStrings("kept", c.rest[5]);
+}
+
+test "drive: the build zstrata ran as comes from its meta,optimize row" {
+    const head = "device,probe,variant,x,y,value\nmeta,commit,7923ceb,0,0,0\n";
+    try std.testing.expectEqualStrings("fast", optimizeOf(head ++ "meta,optimize,fast,0,0,0.000000,text\ncpu,alu,lanes-1,1,0,0.003\n").?);
+    try std.testing.expectEqualStrings("debug", optimizeOf(head ++ "meta,optimize,debug,0,0,0.000000,text\n").?);
+    try std.testing.expectEqualStrings("safe", optimizeOf(head ++ "meta,optimize,safe,0,0,0\n").?);
+    try std.testing.expect(optimizeOf(head) == null);
+    try std.testing.expect(optimizeOf("") == null);
 }
 
 test "drive: the marked profile line names its number" {
