@@ -7,6 +7,7 @@
 //!     zig build run -Doptimize=ReleaseFast -- all > ../zstrata-findings/strata.csv
 //!     zig build run -Doptimize=ReleaseFast -- cpu --only alu,chase
 //!     zig build run -Doptimize=ReleaseFast -- gpu --list-stats
+//!     zig build run -Doptimize=ReleaseFast -- gpu --device 1   (Vulkan's device order; default: the first discrete GPU)
 //!
 //! Output: one CSV (report.header) on stdout, progress on stderr.
 
@@ -64,6 +65,7 @@ pub fn main(init: std.process.Init) !void {
     var survey_only = false;
     var survey_out: ?[]const u8 = null;
     var survey_read_only = false;
+    var device_index: ?usize = null;
     var i: usize = 1;
     while (i < argv.len) : (i += 1) {
         const a = argv[i];
@@ -99,6 +101,16 @@ pub fn main(init: std.process.Init) !void {
             list_stats = true;
         } else if (std.mem.eql(u8, a, "--device-info")) {
             device_info = true;
+        } else if (std.mem.eql(u8, a, "--device")) {
+            if (i + 1 >= argv.len) {
+                std.log.err("--device needs a Vulkan device number, e.g. --device 1", .{});
+                std.process.exit(2);
+            }
+            i += 1;
+            device_index = std.fmt.parseInt(usize, argv[i], 10) catch {
+                std.log.err("--device takes a Vulkan device number, not {s}", .{argv[i]});
+                std.process.exit(2);
+            };
         } else if (std.mem.eql(u8, a, "--no-check")) {
             no_check = true;
         } else if (std.mem.eql(u8, a, "--no-throttle")) {
@@ -121,7 +133,7 @@ pub fn main(init: std.process.Init) !void {
                 try parts.appendSlice(arena, &.{ .cpu, .link, .gpu, .cross });
             } else try parts.append(arena, p);
         } else {
-            std.log.err("unknown argument: {s} (parts: cpu link gpu cross all; survey [--read-only] [--out FILE]; --only a,b; --try a,b; --no-check; --no-throttle; --gpu-warm; --list-stats; --device-info)", .{a});
+            std.log.err("unknown argument: {s} (parts: cpu link gpu cross all; survey [--read-only] [--out FILE]; --only a,b; --try a,b; --no-check; --no-throttle; --gpu-warm; --list-stats; --device-info; --device N)", .{a});
             std.process.exit(2);
         }
     }
@@ -141,7 +153,11 @@ pub fn main(init: std.process.Init) !void {
     } else false;
     var feats: gpu_probes.Features = .{};
     // A survey still has the CPU, the memory and the card's files to report when Vulkan does not open.
-    var ctx: ?gpu.Context = if (!needs_gpu) null else gpu.Context.init(gpa, feats.options(quick)) catch |e| if (survey_only) no_gpu: {
+    var ctx: ?gpu.Context = if (!needs_gpu) null else gpu.Context.init(gpa, opts: {
+        var o = feats.options(quick);
+        o.device_index = device_index;
+        break :opts o;
+    }) catch |e| if (survey_only) no_gpu: {
         report.note("survey: Vulkan did not open ({t}); the card's Vulkan facts are left out\n", .{e});
         break :no_gpu null;
     } else return e;

@@ -235,6 +235,10 @@ book E105, F46; reading in `measurements.md`, "The measurement A/Bs of step 3" a
   `measurements.md`; the three rows do not flip together.
 - **Still owed:** item 4. It could not be run: the CPU governor is `performance`, which offers only the
   `performance` EPP; `balance_performance` needs a governor change on the host, not approved.
+  **Unblocked 2026-12-15** (owner: "I allow survey and mapping of CPU power with tools"; the host
+  gave group sandbox write on every policy's governor, EPP, min/max and boost). Item 4 is now the
+  `balance_performance` set of phase 2 in provenance `studies/power-map/PLAN.md`, run from there on
+  a quiet machine; it is marked done here with its run numbers when it has run.
   Item 5 waits until a screen-off finding is about to be written into a rule. The repeat of
   the three power-setting sets with the screen on (GPU power setting, item 4) is still a
   proposal waiting for the owner. Also open from this session: the CPU rows that moved

@@ -53,23 +53,30 @@ pub const Features = struct {
     f8: vk.PhysicalDeviceShaderFloat8FeaturesEXT = .{ .shader_float_8 = .true, .shader_float_8_cooperative_matrix = .true },
     v12: vk.PhysicalDeviceVulkan12Features = .{ .shader_float_16 = .true, .shader_int_8 = .true, .vulkan_memory_model = .true },
 
-    /// Chain the structs together; `self` must not move afterwards.
+    optional: [4]gpu.OptionalFeature = undefined,
+
+    pub const exec_ext = vk.device_extensions.khr_pipeline_executable_properties.name;
+    pub const coop_ext = vk.device_extensions.khr_cooperative_matrix.name;
+    pub const bf16_ext = vk.device_extensions.khr_shader_bfloat_16.name;
+    pub const f8_ext = vk.device_extensions.ext_shader_float_8.name;
+
+    /// Chain the structs together; `self` must not move afterwards. Only fp16/int8 arithmetic
+    /// is required. Compile statistics, matrix units, bf16 and fp8 come on where the driver
+    /// has them (the RX 9070 XT: all; the 9800X3D's built-in Radeon 610M: compile statistics
+    /// only), and the probes that need one skip themselves otherwise. Same as the Windows runner.
     pub fn options(self: *Features, validation: bool) gpu.Options {
-        self.exec.p_next = &self.coop;
-        self.coop.p_next = &self.bf16;
-        self.bf16.p_next = &self.f8;
-        self.f8.p_next = &self.v12;
+        self.optional = .{
+            .of(exec_ext, &self.exec),
+            .of(coop_ext, &self.coop),
+            .of(bf16_ext, &self.bf16),
+            .of(f8_ext, &self.f8),
+        };
         return .{
             .validation = validation,
-            .device_extensions = &.{
-                vk.device_extensions.khr_pipeline_executable_properties.name,
-                vk.device_extensions.khr_cooperative_matrix.name,
-                vk.device_extensions.khr_shader_bfloat_16.name,
-                vk.device_extensions.ext_shader_float_8.name,
-            },
-            // The link's phase split needs it; without it those probes skip themselves.
-            .optional_extensions = &.{gpu.Calibration.extension},
-            .device_features = &self.exec,
+            // The link's phase split needs calibration; without it those probes skip themselves.
+            .optional_extensions = &.{ gpu.Calibration.extension, exec_ext, coop_ext, bf16_ext, f8_ext },
+            .optional_features = &self.optional,
+            .device_features = &self.v12,
         };
     }
 };
@@ -78,6 +85,7 @@ pub const Features = struct {
 /// Compile statistics under RADV's names, else AMD's Windows driver's (`gpu --list-stats` prints
 /// what a driver reports). AMD's has no spill, occupancy, VOPD or SMEM counts: those stay empty.
 pub fn statsOf(ctx: *const gpu.Context, pipe: *const gpu.ComputePipeline) !report.Stats {
+    if (!ctx.enabled(Features.exec_ext)) return .{}; // no compile statistics
     return .{
         .vgprs = try stat(ctx, pipe, &.{ "VGPRs", "numUsedVgprs" }),
         .sgprs = try stat(ctx, pipe, &.{ "SGPRs", "numUsedSgprs" }),
@@ -193,7 +201,7 @@ pub const Lab = struct {
     pub fn pipeline(self: *const Lab, code: []align(4) const u8, buffers: []const vk.Buffer, push_size: u32, extra: gpu.ComputePipeline.Extra) !gpu.ComputePipeline {
         const kinds: [8]vk.DescriptorType = @splat(.storage_buffer);
         var e = extra;
-        e.capture_statistics = true;
+        e.capture_statistics = self.ctx.enabled(Features.exec_ext);
         var p = try gpu.ComputePipeline.initExtra(self.ctx, code, kinds[0..buffers.len], push_size, 1, e);
         p.bindBuffers(self.ctx, buffers);
         return p;
@@ -486,6 +494,10 @@ const CoopPush = extern struct { iters: u32 };
 
 fn probeCoop(gpa: std.mem.Allocator, lab: *Lab, out: *std.Io.Writer) !void {
     const ctx = lab.ctx;
+    if (!ctx.enabled(Features.coop_ext)) {
+        report.note("coop: no matrix units (VK_KHR_cooperative_matrix not offered), skipped\n", .{});
+        return;
+    }
     var count: u32 = 0;
     _ = try ctx.vki.getPhysicalDeviceCooperativeMatrixPropertiesKHR(ctx.physical, &count, null);
     const props = try gpa.alloc(vk.CooperativeMatrixPropertiesKHR, count);
@@ -494,14 +506,18 @@ fn probeCoop(gpa: std.mem.Allocator, lab: *Lab, out: *std.Io.Writer) !void {
     _ = try ctx.vki.getPhysicalDeviceCooperativeMatrixPropertiesKHR(ctx.physical, &count, props.ptr);
     for (props) |p| report.note("coopmat {d}x{d}x{d} A={t} C={t} result={t} scope={t}\n", .{ p.m_size, p.n_size, p.k_size, p.a_type, p.c_type, p.result_type, p.scope });
 
-    const Kind = struct { name: []const u8, code: []align(4) const u8, a: vk.ComponentTypeKHR, c: vk.ComponentTypeKHR, unit: []const u8 };
+    const Kind = struct { name: []const u8, code: []align(4) const u8, a: vk.ComponentTypeKHR, c: vk.ComponentTypeKHR, unit: []const u8, ext: ?[*:0]const u8 = null };
     const kinds = [_]Kind{
         .{ .name = "fp16-fp32acc", .code = &spv.coop_f16, .a = .float16_khr, .c = .float32_khr, .unit = "TFLOP/s" },
-        .{ .name = "bf16-fp32acc", .code = &spv.coop_bf16, .a = .bfloat16_khr, .c = .float32_khr, .unit = "TFLOP/s" },
-        .{ .name = "fp8e4m3-fp32acc", .code = &spv.coop_f8, .a = .float8_e4m3_ext, .c = .float32_khr, .unit = "TFLOP/s" },
+        .{ .name = "bf16-fp32acc", .code = &spv.coop_bf16, .a = .bfloat16_khr, .c = .float32_khr, .unit = "TFLOP/s", .ext = Features.bf16_ext },
+        .{ .name = "fp8e4m3-fp32acc", .code = &spv.coop_f8, .a = .float8_e4m3_ext, .c = .float32_khr, .unit = "TFLOP/s", .ext = Features.f8_ext },
         .{ .name = "int8-int32acc", .code = &spv.coop_i8, .a = .sint8_khr, .c = .sint32_khr, .unit = "TOP/s" },
     };
     for (kinds, 0..) |kd, idx| {
+        if (kd.ext) |e| if (!ctx.enabled(e)) {
+            report.note("coop {s}: {s} not offered, skipped\n", .{ kd.name, e });
+            continue;
+        };
         const supported = for (props) |p| {
             if (p.m_size == 16 and p.n_size == 16 and p.k_size == 16 and p.a_type == kd.a and p.c_type == kd.c) break true;
         } else false;
@@ -689,6 +705,10 @@ pub fn run(gpa: std.mem.Allocator, lab: *Lab, out: *std.Io.Writer, name: []const
 
 /// Every compile statistic the driver offers for one probe shader, by name and description.
 pub fn listStats(lab: *Lab) !void {
+    if (!lab.ctx.enabled(Features.exec_ext)) {
+        std.debug.print("this driver reports no compile statistics (VK_KHR_pipeline_executable_properties not offered)\n", .{});
+        return;
+    }
     var pipe = try lab.pipeline(&spv.fma32, &.{lab.out.handle}, @sizeOf(FmaPush), .{ .subgroup_size = 64, .spec = &.{ 8, 1 } });
     defer pipe.deinit(lab.ctx);
     var stats: [64]vk.PipelineExecutableStatisticKHR = undefined;
