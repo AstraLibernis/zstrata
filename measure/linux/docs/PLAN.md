@@ -239,6 +239,10 @@ book E105, F46; reading in `measurements.md`, "The measurement A/Bs of step 3" a
   gave group sandbox write on every policy's governor, EPP, min/max and boost). Item 4 is now the
   `balance_performance` set of phase 2 in provenance `studies/power-map/PLAN.md`, run from there on
   a quiet machine; it is marked done here with its run numbers when it has run.
+  **Item 4 done 2026-12-15** (19:20, 3 runs, owner possibly at the PC): `zstrata-findings/power-map/cpu-20261215/ps-bp/r1-r3`.
+  `balance_performance` does not close the gap against Windows 23-26: `cross/trees/gpu-with-transfer` 1.21x
+  (1.27x at the default, same session), `cross/map/cpu-all` not open in either set. Details: provenance
+  `studies/power-map/PLAN.md` (P2, P3), lab book E106.
   Item 5 waits until a screen-off finding is about to be written into a rule. The repeat of
   the three power-setting sets with the screen on (GPU power setting, item 4) is still a
   proposal waiting for the owner. Also open from this session: the CPU rows that moved
