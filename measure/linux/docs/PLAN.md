@@ -293,10 +293,23 @@ COMPUTE is close to the default; **profile 4 (VR) on level `auto` is the best st
    Runs 41-56 were made under CUSTOM: the era 3 baseline (screen-on item 2) is made under
    the default and its `change` column says so.
    The four default sets of 2026-12-04 (`default1-4`, screen off) are the first baseline.
+2. **Done 2026-12-16 (the level guard; owner's go, loose-ends W4 P1).** `tools/drive.zig`
+   `runs`, `ab` and `profiles` poll the card's level file and `pp_dpm_mclk` every 2 s from
+   before the first setting to the end (keeps the card awake, the 20 s wait of `profiles`
+   included); a run whose polls do not fit the level asked (`tools/level_guard.zig`: the level
+   file must read it; `high`/`profile_peak` the card's highest memory level, `low`/
+   `profile_min_mclk` its lowest, `profile_standard` one fixed level) fails with the reason and
+   the set stops (exit 4); the polls are kept in `STEM.level.tsv`. A level is written as `auto`
+   then the level. Live (screen on, desktop locked): `--level high` held 1258 MHz over 16
+   polls; the level file forced to `auto` mid-run failed "the level file read auto at 16.0 s".
+   Two older gaps found and closed in the same change: (a) drive's error exit (`runs.fail`)
+   left a changed card or CPU until the dead-man timer's next check, up to 10 s; it now writes
+   the restore table first (`power.fail`); (b) the card takes a profile number it does not
+   have (99) without an error and then marks no profile, so the run went on under none; the
+   profile is now read back and a mismatch fails ("profile 99 not taken: the card marks
+   "none marked" active", card at auto/0 at once). Still open: drive runs whatever
+   `zig-out/bin/zstrata` is, a Debug build too (seen 2026-12-16: 47 rows, zeros); not guarded.
 Still proposed, waiting for the owner:
-2. `tools/drive.zig`: `runs` and `ab` take `--level`; the
-   card is kept awake for a whole set and a run fails when the memory clock under load does
-   not fit the level asked for; the 20 s wait of `profiles` must not let the card sleep.
 3. `src/meta.zig`: clocks under load, not only at idle, so a lost level shows in the run.
 4. Screen-on session: one more item, the three full sets (default, COMPUTE, VR) repeated
    with the screen on before the numbers are used anywhere.

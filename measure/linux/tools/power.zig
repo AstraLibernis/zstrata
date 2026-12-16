@@ -64,6 +64,16 @@ pub fn restoreAll() void {
     }
 }
 
+/// Says why, writes the restore table and exits with 2: the way out for any error once a
+/// setting may have been changed. (Before 2026-12-16 drive left by `runs.fail`, which exits at
+/// once: the card or CPU stayed changed until the dead-man timer's next check, up to 10 s.)
+/// The dead-man timer is left armed; its next check finds this process gone and stops it.
+pub fn fail(comptime fmt: []const u8, args: anytype) noreturn {
+    std.debug.print(fmt ++ "\n", args);
+    restoreAll();
+    std.process.exit(2);
+}
+
 /// The program running under the settings, ended by the signal handler too (a run writing to
 /// a file would otherwise go on under the defaults, unnoticed). 0: none.
 pub var child_pid: std.atomic.Value(i32) = .init(0);
@@ -264,4 +274,24 @@ test "power: start time is field 22, also with spaces and ) in the name" {
     const stat = "1234 (a b) c) S 1 1234 1234 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 987654 1000 10";
     try std.testing.expectEqualStrings("987654", startTimeOf(stat).?);
     try std.testing.expect(startTimeOf("1 (x) S 1") == null);
+}
+
+test "power: the restore table writes every default back, in order" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    var buf: [256]u8 = undefined;
+    const dir_len = try tmp.dir.realPath(io, &buf);
+    const dir = buf[0..dir_len];
+    try tmp.dir.writeFile(io, .{ .sub_path = "level", .data = "high" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "profile", .data = "5" });
+    var pbuf: [2][300]u8 = undefined;
+    const saved = table_len;
+    defer table_len = saved;
+    addRestore(try std.mem.print(&pbuf[0], "{s}/level", .{dir}), "auto");
+    addRestore(try std.mem.print(&pbuf[1], "{s}/profile", .{dir}), "0");
+    restoreAll();
+    var rbuf: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("auto", try tmp.dir.readFile(io, "level", &rbuf));
+    try std.testing.expectEqualStrings("0", try tmp.dir.readFile(io, "profile", &rbuf));
 }

@@ -33,6 +33,12 @@
 //!     zig build proftab -- FILES...
 //!         Selected rows of each file side by side, next to Windows runs 23-26.
 //!
+//! The level guard (`runs`, `ab`, `profiles`, tools/level_guard.zig): from before the first
+//! setting to the end, the card's level file and memory clock table are read every 2 s, which
+//! also keeps the card from runtime-suspending (after a suspend `high` reads `high` but no longer
+//! holds). A run whose polls do not fit the level asked FAILS with the reason, and the set stops
+//! there (exit 4); every poll is kept in `STEM.level.tsv`.
+//!
 //! `--profile none` leaves the profile alone. zstrata only selects settings the card or driver
 //! ships (docs/PLAN.md, "What zstrata does and does not do"); the hand-written CUSTOM line of
 //! runs 41-56 ("6 0 0 4 3300 4 800 4587520 -65536 0") is history and no longer a default. The program run is `zig-out/bin/zstrata` (build it with -Doptimize=ReleaseFast first).
@@ -43,6 +49,7 @@ const builtin = @import("builtin");
 const runs = @import("runs.zig");
 const surveys = @import("surveys.zig");
 const power = @import("power.zig");
+const level_guard = @import("level_guard.zig");
 const linux = std.os.linux;
 
 const program = "zig-out/bin/zstrata";
@@ -86,7 +93,7 @@ const Card = struct {
     profiles: bool,
 
     fn find(io: std.Io, arena: std.mem.Allocator, choice: CardChoice) !Card {
-        return try findId(io, arena, @backingInt(choice)) orelse runs.fail("no card with PCI id {x}:{x} ({t}) under /sys/class/drm", .{ pci_vendor, @backingInt(choice), choice });
+        return try findId(io, arena, @backingInt(choice)) orelse power.fail("no card with PCI id {x}:{x} ({t}) under /sys/class/drm", .{ pci_vendor, @backingInt(choice), choice });
     }
 
     fn findId(io: std.Io, arena: std.mem.Allocator, pci_device: u32) !?Card {
@@ -109,18 +116,36 @@ const Card = struct {
 
     fn write(card: Card, io: std.Io, arena: std.mem.Allocator, name: []const u8, value: []const u8) !void {
         const path = try arena.print("{s}/{s}", .{ card.dir, name });
-        std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = value }) catch |e| runs.fail("{s} <- \"{s}\": {t}", .{ path, value, e });
+        std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = value }) catch |e| power.fail("{s} <- \"{s}\": {t}", .{ path, value, e });
     }
 
-    fn setLevel(card: Card, io: std.Io, arena: std.mem.Allocator, level: []const u8) !void {
-        try card.write(io, arena, "power_dpm_force_performance_level", level);
+    /// `auto` first, then the level: a level written again over itself may not be applied anew.
+    fn setLevel(card: Card, io: std.Io, arena: std.mem.Allocator, level: level_guard.Level) !void {
+        try card.write(io, arena, "power_dpm_force_performance_level", "auto");
+        if (level != .auto) try card.write(io, arena, "power_dpm_force_performance_level", @tagName(level));
     }
 
     /// `profile`: a profile number, or CUSTOM lines separated by `;`.
     fn setProfile(card: Card, io: std.Io, arena: std.mem.Allocator, profile: []const u8) !void {
-        if (!card.profiles) runs.fail("{s} offers no power profiles (use --profile none)", .{card.dir});
+        if (!card.profiles) power.fail("{s} offers no power profiles (use --profile none)", .{card.dir});
         var lines = std.mem.tokenizeScalar(u8, profile, ';');
         while (lines.next()) |line| try card.write(io, arena, "pp_power_profile_mode", std.mem.trim(u8, line, " "));
+        // Read back: the card takes a number it has no profile for without an error and then
+        // marks none (found 2026-12-16 with 99), so a run would go on under no profile at all.
+        var first = std.mem.tokenizeAny(u8, profile, " ;");
+        const asked = first.next() orelse "";
+        const active = card.activeProfile(io, arena);
+        if (!profileIs(active, asked)) power.fail("profile {s} not taken: the card marks \"{s}\" active", .{ asked, active });
+    }
+
+    /// The active profile, the line of `pp_power_profile_mode` marked with `*`; "none marked".
+    fn activeProfile(card: Card, io: std.Io, arena: std.mem.Allocator) []const u8 {
+        const modes = read(io, arena, arena.print("{s}/pp_power_profile_mode", .{card.dir}) catch return "?") orelse return "?";
+        var lines = std.mem.tokenizeScalar(u8, modes, '\n');
+        while (lines.next()) |line| {
+            if (std.mem.findScalar(u8, line, '*') != null) return std.mem.trim(u8, line, " ");
+        }
+        return "none marked";
     }
 
     /// Puts the card's defaults in the restore table (power.zig).
@@ -135,13 +160,8 @@ const Card = struct {
         const level = read(io, arena, try arena.print("{s}/power_dpm_force_performance_level", .{card.dir})) orelse "?";
         if (!std.mem.eql(u8, level, "auto")) try out.writer.print("{s}/power_dpm_force_performance_level={s}\n", .{ card.dir, level });
         if (card.profiles) {
-            // The active profile is the line marked with `*`.
-            const modes = read(io, arena, try arena.print("{s}/pp_power_profile_mode", .{card.dir})) orelse "?";
-            var lines = std.mem.tokenizeScalar(u8, modes, '\n');
-            const active = while (lines.next()) |line| {
-                if (std.mem.findScalar(u8, line, '*') != null) break std.mem.trim(u8, line, " ");
-            } else "?";
-            if (!std.mem.startsWith(u8, active, "0 ")) try out.writer.print("{s}/pp_power_profile_mode active: {s}\n", .{ card.dir, active });
+            const active = card.activeProfile(io, arena);
+            if (!profileIs(active, "0")) try out.writer.print("{s}/pp_power_profile_mode active: {s}\n", .{ card.dir, active });
         }
         return out.written();
     }
@@ -151,6 +171,102 @@ const Card = struct {
     }
 };
 
+/// Whether the marked line `active` ("5 COMPUTE*:") is profile number `number`.
+fn profileIs(active: []const u8, number: []const u8) bool {
+    var it = std.mem.tokenizeScalar(u8, active, ' ');
+    return number.len != 0 and std.mem.eql(u8, it.next() orelse "", number);
+}
+
+fn parseLevel(text: []const u8) level_guard.Level {
+    return std.meta.stringToEnum(level_guard.Level, text) orelse power.fail("level {s}: not one of auto low high manual profile_standard profile_min_sclk profile_min_mclk profile_peak perf_determinism", .{text});
+}
+
+/// The level guard's poller: the card's level file and memory clock table every 2 s, from
+/// before the first setting to the end of the command. One writer, read up to `count`.
+const Poller = struct {
+    const capacity = 1 << 16; // 2 s apart: 36 hours
+    const every_ms = 2000;
+    io: std.Io,
+    card: Card,
+    t0: u64,
+    samples: []level_guard.Sample,
+    count: std.atomic.Value(usize) = .init(0),
+    stop: std.atomic.Value(bool) = .init(false),
+    thread: ?std.Thread = null,
+
+    fn start(p: *Poller) !void {
+        p.thread = try std.Thread.spawn(.{}, loop, .{p});
+    }
+
+    fn end(p: *Poller) void {
+        p.stop.store(true, .release);
+        if (p.thread) |t| t.join();
+        p.thread = null;
+    }
+
+    fn loop(p: *Poller) void {
+        var names: [2 * 256]u8 = undefined;
+        var fba: std.heap.FixedBufferAllocator = .init(&names);
+        const level_path = fba.allocator().print("{s}/power_dpm_force_performance_level", .{p.card.dir}) catch return;
+        const mclk_path = fba.allocator().print("{s}/pp_dpm_mclk", .{p.card.dir}) catch return;
+        var scratch: [16 << 10]u8 = undefined;
+        while (!p.stop.load(.acquire)) {
+            const n = p.count.load(.monotonic);
+            if (n == capacity) return;
+            var one: std.heap.FixedBufferAllocator = .init(&scratch);
+            var s: level_guard.Sample = .{ .at_ms = (nowNs(p.io) - p.t0) / 1_000_000, .level = null };
+            if (read(p.io, one.allocator(), level_path)) |text| s.level = std.meta.stringToEnum(level_guard.Level, text);
+            if (read(p.io, one.allocator(), mclk_path)) |text| {
+                if (level_guard.parseMclk(text)) |t| {
+                    s.mclk = t.active;
+                    s.lowest = t.lowest;
+                    s.highest = t.highest;
+                }
+            }
+            p.samples[n] = s;
+            p.count.store(n + 1, .release);
+            var waited: u64 = 0;
+            while (waited < every_ms and !p.stop.load(.acquire)) : (waited += 100) sleepMs(100);
+        }
+    }
+
+    fn mark(p: *Poller) usize {
+        return p.count.load(.acquire);
+    }
+
+    /// The polls since `from`, after waiting for one more (so the end of the run is in them).
+    fn since(p: *Poller, from: usize) []const level_guard.Sample {
+        const after = p.count.load(.acquire);
+        var waited: u64 = 0;
+        while (p.count.load(.acquire) <= after and waited < 3 * every_ms) : (waited += 50) sleepMs(50);
+        return p.samples[from..p.count.load(.acquire)];
+    }
+
+    /// Judges a run's polls; says the reason on a misfit. True when they fit.
+    fn judge(p: *Poller, arena: std.mem.Allocator, name: []const u8, asked: level_guard.Level, from: usize) !bool {
+        const polls = p.since(from);
+        const misfit = level_guard.fit(asked, polls) orelse {
+            std.debug.print("{s}: level guard ok, {t} held over {d} polls\n", .{ name, asked, polls.len });
+            return true;
+        };
+        var why: std.Io.Writer.Allocating = .init(arena);
+        try level_guard.describe(&why.writer, asked, misfit);
+        std.debug.print("{s}: LEVEL GUARD FAIL: {s}; the set stops here\n", .{ name, why.written() });
+        return false;
+    }
+
+    /// Every poll since `from` into `STEM.level.tsv`.
+    fn keep(p: *Poller, io: std.Io, arena: std.mem.Allocator, stem: []const u8, from: usize) !void {
+        var out: std.Io.Writer.Allocating = .init(arena);
+        try out.writer.writeAll("ms\tlevel\tmclk_mhz\tlowest_mhz\thighest_mhz\n");
+        for (p.samples[from..p.mark()]) |s| try level_guard.writeSample(&out.writer, s);
+        const path = try arena.print("{s}.level.tsv", .{stem});
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = out.written() });
+    }
+};
+
+/// The exit code of a set the level guard stopped.
+const guard_failed = 4;
 
 /// Runs zstrata with `args`: its rows to `csv_path`, its progress to `err_path` (or nowhere).
 /// Returns its exit code, 255 when it ended any other way.
@@ -158,12 +274,12 @@ fn runTo(io: std.Io, arena: std.mem.Allocator, args: []const []const u8, csv_pat
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.append(arena, program);
     try argv.appendSlice(arena, args);
-    const csv = std.Io.Dir.cwd().createFile(io, csv_path, .{}) catch |e| runs.fail("{s}: {t}", .{ csv_path, e });
+    const csv = std.Io.Dir.cwd().createFile(io, csv_path, .{}) catch |e| power.fail("{s}: {t}", .{ csv_path, e });
     defer csv.close(io);
-    const err: ?std.Io.File = if (err_path) |p| std.Io.Dir.cwd().createFile(io, p, .{}) catch |e| runs.fail("{s}: {t}", .{ p, e }) else null;
+    const err: ?std.Io.File = if (err_path) |p| std.Io.Dir.cwd().createFile(io, p, .{}) catch |e| power.fail("{s}: {t}", .{ p, e }) else null;
     defer if (err) |f| f.close(io);
     var child = std.process.spawn(io, .{ .argv = argv.items, .stdout = .{ .file = csv }, .stderr = if (err) |f| .{ .file = f } else .ignore }) catch |e|
-        runs.fail("{s}: {t} (build it first: zig build -Doptimize=ReleaseFast)", .{ program, e });
+        power.fail("{s}: {t} (build it first: zig build -Doptimize=ReleaseFast)", .{ program, e });
     power.setChild(child);
     defer power.clearChild();
     return switch (try child.wait(io)) {
@@ -177,7 +293,7 @@ fn runTo(io: std.Io, arena: std.mem.Allocator, args: []const []const u8, csv_pat
 fn surveyTo(io: std.Io, arena: std.mem.Allocator, stem: []const u8, suffix: []const u8) !void {
     const path = try arena.print("{s}{s}", .{ stem, suffix });
     var child = std.process.spawn(io, .{ .argv = &.{ program, "survey", "--read-only", "--out", path }, .stdout = .ignore, .stderr = .ignore }) catch |e|
-        runs.fail("{s}: {t} (build it first: zig build -Doptimize=ReleaseFast)", .{ program, e });
+        power.fail("{s}: {t} (build it first: zig build -Doptimize=ReleaseFast)", .{ program, e });
     power.setChild(child);
     defer power.clearChild();
     const ok = switch (try child.wait(io)) {
@@ -239,7 +355,7 @@ fn read2(io: std.Io, arena: std.mem.Allocator, path: []const u8) []const u8 {
 const Common = struct {
     out: []const u8 = "",
     profile: []const u8 = baseline_profile,
-    level: []const u8 = "auto",
+    level: level_guard.Level = .auto,
     rounds: usize = 3,
     rest: []const []const u8 = &.{},
 
@@ -255,16 +371,16 @@ const Common = struct {
                 continue;
             }
             i += 1;
-            if (i >= args.len) runs.fail("{s} needs a value", .{a});
-            if (std.mem.eql(u8, a, "--out")) c.out = args[i] else if (std.mem.eql(u8, a, "--profile")) c.profile = args[i] else if (std.mem.eql(u8, a, "--level")) c.level = args[i] else c.rounds = std.fmt.parseInt(usize, args[i], 10) catch runs.fail("--rounds {s}: not a number", .{args[i]});
+            if (i >= args.len) power.fail("{s} needs a value", .{a});
+            if (std.mem.eql(u8, a, "--out")) c.out = args[i] else if (std.mem.eql(u8, a, "--profile")) c.profile = args[i] else if (std.mem.eql(u8, a, "--level")) c.level = parseLevel(args[i]) else c.rounds = std.fmt.parseInt(usize, args[i], 10) catch power.fail("--rounds {s}: not a number", .{args[i]});
         }
         c.rest = rest.items;
         return c;
     }
 
     fn needOut(c: Common, io: std.Io) void {
-        if (c.out.len == 0) runs.fail("--out DIR is needed: where the run files go", .{});
-        std.Io.Dir.cwd().createDirPath(io, c.out) catch |e| runs.fail("{s}: {t}", .{ c.out, e });
+        if (c.out.len == 0) power.fail("--out DIR is needed: where the run files go", .{});
+        std.Io.Dir.cwd().createDirPath(io, c.out) catch |e| power.fail("{s}: {t}", .{ c.out, e });
     }
 
     /// Sets the level and the profile (unless `none`, or the card has no profiles and the
@@ -277,15 +393,16 @@ const Common = struct {
     }
 };
 
-fn cmdRuns(io: std.Io, arena: std.mem.Allocator, card: Card, args: []const []const u8) !u8 {
+fn cmdRuns(io: std.Io, arena: std.mem.Allocator, card: Card, poll: *Poller, args: []const []const u8) !u8 {
     const c = try Common.parse(arena, args);
-    if (c.rest.len < 2) runs.fail("usage: runs --out DIR TAG N [zstrata args]", .{});
+    if (c.rest.len < 2) power.fail("usage: runs --out DIR TAG N [zstrata args]", .{});
     c.needOut(io);
     const tag = c.rest[0];
-    const n = std.fmt.parseInt(usize, c.rest[1], 10) catch runs.fail("N: {s} is not a number", .{c.rest[1]});
+    const n = std.fmt.parseInt(usize, c.rest[1], 10) catch power.fail("N: {s} is not a number", .{c.rest[1]});
     var zargs: std.ArrayList([]const u8) = .empty;
     try zargs.append(arena, "all");
     try zargs.appendSlice(arena, c.rest[2..]);
+    const set_from = poll.mark();
     try c.apply(card, io, arena);
     const stem = try arena.print("{s}/{s}", .{ c.out, tag });
     try surveyTo(io, arena, stem, surveys.start_suffix);
@@ -294,44 +411,57 @@ fn cmdRuns(io: std.Io, arena: std.mem.Allocator, card: Card, args: []const []con
         const name = try arena.print("{s}{d}", .{ tag, i });
         const csv = try arena.print("{s}/{s}.csv", .{ c.out, name });
         const t0 = nowNs(io);
+        const from = poll.mark();
         const exit = try runTo(io, arena, zargs.items, csv, try arena.print("{s}/{s}.err", .{ c.out, name }));
         try summary(io, arena, name, exit, csv, @as(f64, @floatFromInt(nowNs(io) - t0)) / 1e9);
         worst = @max(worst, exit);
+        if (!try poll.judge(arena, name, c.level, from)) {
+            worst = @max(worst, guard_failed);
+            break;
+        }
     }
+    try poll.keep(io, arena, stem, set_from);
     try surveyEnd(io, arena, stem);
     return worst;
 }
 
-fn cmdAb(io: std.Io, arena: std.mem.Allocator, card: Card, args: []const []const u8) !u8 {
+fn cmdAb(io: std.Io, arena: std.mem.Allocator, card: Card, poll: *Poller, args: []const []const u8) !u8 {
     // Options and NAME come before the first `--`; the two argument lists after it.
     const split = for (args, 0..) |a, i| {
         if (std.mem.eql(u8, a, "--")) break i;
-    } else runs.fail("usage: ab --out DIR [--rounds N] NAME -- ARGS A -- ARGS B", .{});
+    } else power.fail("usage: ab --out DIR [--rounds N] NAME -- ARGS A -- ARGS B", .{});
     const c = try Common.parse(arena, args[0..split]);
     const sides = (try runs.Args.parse(arena, args[split + 1 ..])).sides;
-    if (c.rest.len != 1 or sides.len != 2) runs.fail("usage: ab --out DIR [--rounds N] NAME -- ARGS A -- ARGS B", .{});
+    if (c.rest.len != 1 or sides.len != 2) power.fail("usage: ab --out DIR [--rounds N] NAME -- ARGS A -- ARGS B", .{});
     c.needOut(io);
+    const set_from = poll.mark();
     try c.apply(card, io, arena);
     const stem = try arena.print("{s}/{s}", .{ c.out, c.rest[0] });
     try surveyTo(io, arena, stem, surveys.start_suffix);
     var worst: u8 = 0;
-    for (1..c.rounds + 1) |i| {
+    rounds: for (1..c.rounds + 1) |i| {
         for (sides, [_][]const u8{ "a", "b" }) |side, letter| {
             const name = try arena.print("{s}-{s}{d}", .{ c.rest[0], letter, i });
             const csv = try arena.print("{s}/{s}.csv", .{ c.out, name });
             const t0 = nowNs(io);
+            const from = poll.mark();
             const exit = try runTo(io, arena, side, csv, null);
             try summary(io, arena, name, exit, csv, @as(f64, @floatFromInt(nowNs(io) - t0)) / 1e9);
             worst = @max(worst, exit);
+            if (!try poll.judge(arena, name, c.level, from)) {
+                worst = @max(worst, guard_failed);
+                break :rounds;
+            }
         }
     }
+    try poll.keep(io, arena, stem, set_from);
     try surveyEnd(io, arena, stem);
     return worst;
 }
 
-fn cmdProfiles(io: std.Io, arena: std.mem.Allocator, card: Card, args: []const []const u8) !u8 {
+fn cmdProfiles(io: std.Io, arena: std.mem.Allocator, card: Card, poll: *Poller, args: []const []const u8) !u8 {
     const c = try Common.parse(arena, args);
-    if (c.rest.len == 0) runs.fail("usage: profiles --out DIR LEVEL:PROFILE[:TAG] ...", .{});
+    if (c.rest.len == 0) power.fail("usage: profiles --out DIR LEVEL:PROFILE[:TAG] ...", .{});
     c.needOut(io);
     const parts = [_][]const []const u8{
         &.{ "cross", "--only", "chain-long,chains,nets" },
@@ -340,9 +470,11 @@ fn cmdProfiles(io: std.Io, arena: std.mem.Allocator, card: Card, args: []const [
     };
     for (c.rest) |setting| {
         var it = std.mem.splitScalar(u8, setting, ':');
-        const level = it.first();
-        const profile = it.next() orelse runs.fail("{s}: not LEVEL:PROFILE[:TAG]", .{setting});
-        const tag = it.next() orelse try arena.print("{s}-p{s}", .{ level, profile });
+        const level_text = it.first();
+        const level = parseLevel(level_text);
+        const profile = it.next() orelse power.fail("{s}: not LEVEL:PROFILE[:TAG]", .{setting});
+        const tag = it.next() orelse try arena.print("{s}-p{s}", .{ level_text, profile });
+        const from = poll.mark();
         try card.setLevel(io, arena, level);
         try card.setProfile(io, arena, profile);
         sleepMs(20_000);
@@ -364,7 +496,11 @@ fn cmdProfiles(io: std.Io, arena: std.mem.Allocator, card: Card, args: []const [
         const path = try arena.print("{s}/prof-{s}.csv", .{ c.out, tag });
         try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = all.items });
         std.debug.print("   {s}: {d} lines\n", .{ path, std.mem.countScalar(u8, all.items, '\n') });
+        // The 20 s wait is inside the window too: the card must hold the level idle as well.
+        const held = try poll.judge(arena, tag, level, from);
+        try poll.keep(io, arena, stem, from);
         try surveyEnd(io, arena, stem);
+        if (!held) return guard_failed;
     }
     return 0;
 }
@@ -420,7 +556,7 @@ fn cmdClkrun(io: std.Io, arena: std.mem.Allocator, card: Card, args: []const []c
     try argv.append(arena, program);
     try argv.appendSlice(arena, args);
     var child = std.process.spawn(io, .{ .argv = argv.items, .stdout = .ignore, .stderr = .pipe }) catch |e|
-        runs.fail("{s}: {t} (build it first: zig build -Doptimize=ReleaseFast)", .{ program, e });
+        power.fail("{s}: {t} (build it first: zig build -Doptimize=ReleaseFast)", .{ program, e });
     power.setChild(child);
     defer power.clearChild();
     var buf: [4096]u8 = undefined;
@@ -456,15 +592,15 @@ const ctx_set_stable_pstate = 6;
 fn amdgpuCtx(fd: linux.fd_t, op: u32, flags: u32, ctx_id: u32) u32 {
     var arg: AmdgpuCtx = .{ .op = op, .flags = flags, .ctx_id = ctx_id, .priority = 0 };
     const rc: isize = @bitCast(linux.ioctl(fd, drm_ioctl_amdgpu_ctx, @intFromPtr(&arg)));
-    if (rc < 0) runs.fail("amdgpu context call {d} failed: errno {d}", .{ op, -rc });
+    if (rc < 0) power.fail("amdgpu context call {d} failed: errno {d}", .{ op, -rc });
     return arg.op; // the first word of the answer: the context id, or the pstate
 }
 
 fn cmdPstate(io: std.Io, arena: std.mem.Allocator, card: Card, args: []const []const u8) !u8 {
-    if (args.len < 2) runs.fail("usage: pstate RENDER_NODE SECONDS [PSTATE]   (e.g. /dev/dri/renderD128 10)", .{});
-    const seconds = std.fmt.parseFloat(f64, args[1]) catch runs.fail("SECONDS: {s} is not a number", .{args[1]});
-    const want = if (args.len > 2) std.fmt.parseInt(u32, args[2], 10) catch runs.fail("PSTATE: {s} is not a number", .{args[2]}) else 4;
-    const node = std.Io.Dir.cwd().openFile(io, args[0], .{ .mode = .read_write }) catch |e| runs.fail("{s}: {t}", .{ args[0], e });
+    if (args.len < 2) power.fail("usage: pstate RENDER_NODE SECONDS [PSTATE]   (e.g. /dev/dri/renderD128 10)", .{});
+    const seconds = std.fmt.parseFloat(f64, args[1]) catch power.fail("SECONDS: {s} is not a number", .{args[1]});
+    const want = if (args.len > 2) std.fmt.parseInt(u32, args[2], 10) catch power.fail("PSTATE: {s} is not a number", .{args[2]}) else 4;
+    const node = std.Io.Dir.cwd().openFile(io, args[0], .{ .mode = .read_write }) catch |e| power.fail("{s}: {t}", .{ args[0], e });
     defer node.close(io);
     std.debug.print("before {d:.0} MHz\n", .{card.coreMhz(io, arena)});
     const ctx = amdgpuCtx(node.handle, ctx_alloc, 0, 0);
@@ -501,7 +637,7 @@ const proftab_rows = [_][]const u8{
 const windows_reference = [_][]const u8{ "runs/run23-windows.csv", "runs/run24-windows.csv", "runs/run25-windows.csv", "runs/run26-windows.csv" };
 
 fn cmdProftab(io: std.Io, arena: std.mem.Allocator, files: []const []const u8) !u8 {
-    if (files.len == 0) runs.fail("usage: proftab FILES...", .{});
+    if (files.len == 0) power.fail("usage: proftab FILES...", .{});
     var buf: [4096]u8 = undefined;
     var stdout = std.Io.File.stdout().writerStreaming(io, &buf);
     const out = &stdout.interface;
@@ -534,8 +670,8 @@ const Command = enum { runs, ab, profiles, clkrun, pstate, proftab, @"guard-chec
 /// The dead-man timer's check: when the guarded process is gone, every setting back to the
 /// default, checked, and the timer stopped. Its output goes to the user journal.
 fn cmdGuardCheck(io: std.Io, arena: std.mem.Allocator, args: []const []const u8) !u8 {
-    if (args.len != 2) runs.fail("usage: guard-check PID START", .{});
-    const pid = std.fmt.parseInt(i32, args[0], 10) catch runs.fail("PID: {s} is not a number", .{args[0]});
+    if (args.len != 2) power.fail("usage: guard-check PID START", .{});
+    const pid = std.fmt.parseInt(i32, args[0], 10) catch power.fail("PID: {s} is not a number", .{args[0]});
     if (power.startTime(io, arena, pid)) |start| {
         if (std.mem.eql(u8, start, args[1])) return 0; // still running
     }
@@ -566,9 +702,9 @@ const Global = struct {
         var g: Global = .{ .rest = args };
         while (g.rest.len >= 2) {
             if (std.mem.eql(u8, g.rest[0], "--card")) {
-                g.card = std.meta.stringToEnum(CardChoice, g.rest[1]) orelse runs.fail("--card {s}: dgpu or igpu", .{g.rest[1]});
+                g.card = std.meta.stringToEnum(CardChoice, g.rest[1]) orelse power.fail("--card {s}: dgpu or igpu", .{g.rest[1]});
             } else if (std.mem.eql(u8, g.rest[0], "--cpu")) {
-                g.cpu = power.Setting.parse(g.rest[1]) orelse runs.fail("--cpu {s}: GOVERNOR:EPP[:noboost]", .{g.rest[1]});
+                g.cpu = power.Setting.parse(g.rest[1]) orelse power.fail("--cpu {s}: GOVERNOR:EPP[:noboost]", .{g.rest[1]});
             } else break;
             g.rest = g.rest[2..];
         }
@@ -596,9 +732,9 @@ pub fn main(init: std.process.Init) !void {
     findings.init(init.environ_map);
     const argv = try init.minimal.args.toSlice(arena);
     const command = (if (argv.len > 1) std.meta.stringToEnum(Command, argv[1]) else null) orelse
-        runs.fail("usage: drive [--card dgpu|igpu] [--cpu GOVERNOR:EPP[:noboost]] <runs|ab|profiles|clkrun|pstate|proftab> ...   (see tools/drive.zig)", .{});
+        power.fail("usage: drive [--card dgpu|igpu] [--cpu GOVERNOR:EPP[:noboost]] <runs|ab|profiles|clkrun|pstate|proftab> ...   (see tools/drive.zig)", .{});
     if (command == .proftab) std.process.exit(try cmdProftab(io, arena, argv[2..]));
-    if (builtin.os.tag != .linux) runs.fail("{t}: Linux with an amdgpu card only", .{command});
+    if (builtin.os.tag != .linux) power.fail("{t}: Linux with an amdgpu card only", .{command});
     if (command == .@"guard-check") std.process.exit(try cmdGuardCheck(io, arena, argv[2..]));
     const g = Global.parse(argv[2..]);
     const args = g.rest;
@@ -606,30 +742,38 @@ pub fn main(init: std.process.Init) !void {
     if (g.card == .igpu and command != .pstate) {
         for (args) |a| {
             if (std.mem.eql(u8, a, "--device")) break;
-        } else runs.fail("--card igpu: name its Vulkan device in the zstrata arguments too (--device N)", .{});
+        } else power.fail("--card igpu: name its Vulkan device in the zstrata arguments too (--device N)", .{});
     }
     // The restore table first, then the dead-man timer, then the signals; only then a change.
     try card.addRestore(arena);
     const dirs: ?[]const []const u8 = if (g.cpu != null) try power.policyDirs(io, arena) else null;
     if (dirs) |d| try power.addCpuDefaults(arena, d);
-    const unit = power.armDeadMan(io, arena) catch |e| runs.fail("dead-man timer not armed ({t}): nothing changed", .{e});
+    const unit = power.armDeadMan(io, arena) catch |e| power.fail("dead-man timer not armed ({t}): nothing changed", .{e});
     power.armSignals();
     if (g.cpu) |s| {
         power.applyCpu(io, arena, dirs.?, s) catch |e| {
             _ = try finish(io, arena, card, dirs, unit);
-            runs.fail("--cpu {s}:{s}: {t}", .{ s.governor, s.epp, e });
+            power.fail("--cpu {s}:{s}: {t}", .{ s.governor, s.epp, e });
         };
         std.debug.print("cpu: governor {s}, EPP {s}, boost {s} on {d} policies\n", .{ s.governor, s.epp, if (s.boost) "on" else "off", dirs.?.len });
         sleepMs(2000);
     }
+    // The level guard's poller, before the first level is written (it also keeps the card awake).
+    var poll: Poller = .{ .io = io, .card = card, .t0 = nowNs(io), .samples = try arena.alloc(level_guard.Sample, Poller.capacity) };
+    switch (command) {
+        .runs, .ab, .profiles => poll.start() catch |e| power.fail("level guard poller not started ({t})", .{e}),
+        else => {},
+    }
+    defer poll.end();
     const code = switch (command) {
-        .runs => try cmdRuns(io, arena, card, args),
-        .ab => try cmdAb(io, arena, card, args),
-        .profiles => try cmdProfiles(io, arena, card, args),
+        .runs => try cmdRuns(io, arena, card, &poll, args),
+        .ab => try cmdAb(io, arena, card, &poll, args),
+        .profiles => try cmdProfiles(io, arena, card, &poll, args),
         .clkrun => try cmdClkrun(io, arena, card, args),
         .pstate => try cmdPstate(io, arena, card, args),
         .proftab, .@"guard-check" => unreachable,
     };
+    poll.end();
     const restored = try finish(io, arena, card, dirs, unit);
     std.process.exit(if (restored) code else @max(code, 3));
 }
@@ -644,6 +788,14 @@ test "drive: options stop at the first plain argument" {
     // After TAG everything belongs to zstrata, also an --out.
     try std.testing.expectEqual(@as(usize, 6), c.rest.len);
     try std.testing.expectEqualStrings("kept", c.rest[5]);
+}
+
+test "drive: the marked profile line names its number" {
+    try std.testing.expect(profileIs("5 COMPUTE*:", "5"));
+    try std.testing.expect(profileIs("0 BOOTUP_DEFAULT*:", "0"));
+    try std.testing.expect(!profileIs("none marked", "99"));
+    try std.testing.expect(!profileIs("5 COMPUTE*:", "50"));
+    try std.testing.expect(!profileIs("?", ""));
 }
 
 test "drive: the amdgpu context request is 16 bytes, as the ioctl number says" {
@@ -662,4 +814,5 @@ test "drive: --card and --cpu come before the command's own options" {
 test {
     _ = runs;
     _ = power;
+    _ = level_guard;
 }
