@@ -119,7 +119,10 @@ pub fn build(b: *std.Build) void {
     // built for the same target and tested under the sanitizer too.
     const tsan_dep = b.dependency("zstrata", .{ .target = tsan_target, .optimize = optimize });
     const tsan_lib = b.createModule(.{ .root_source_file = tsan_dep.path("lib.zig"), .target = tsan_target, .optimize = optimize, .sanitize_thread = true, .link_libc = true });
-    const tsan_tests = b.addTest(.{ .root_module = rootModule(b, tsan_dep.module("vulkan"), tsan_lib, tsan_dep.module("gpu"), tsan_target, optimize, true), .filters = &.{filter orelse "cpu"}, .use_llvm = true });
+    // The gpu module imports `zstrata`: it gets the sanitized library too, or lib.zig would sit in
+    // two modules of one compile (the dependency's and tsan_lib) and Zig refuses that.
+    const tsan_gpu = b.createModule(.{ .root_source_file = tsan_dep.path("gpu.zig"), .target = tsan_target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "vulkan", .module = tsan_dep.module("vulkan") }, .{ .name = "zstrata", .module = tsan_lib } } });
+    const tsan_tests = b.addTest(.{ .root_module = rootModule(b, tsan_dep.module("vulkan"), tsan_lib, tsan_gpu, tsan_target, optimize, true), .filters = &.{filter orelse "cpu"}, .use_llvm = true });
     const tsan_run = b.addRunArtifact(tsan_tests);
     useLocalVulkan(b, tsan_run);
     const tsan_lib_run = b.addRunArtifact(b.addTest(.{ .root_module = tsan_lib, .filters = &.{filter orelse "cpu"}, .use_llvm = true }));
