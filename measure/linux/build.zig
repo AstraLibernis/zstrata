@@ -126,6 +126,10 @@ pub fn build(b: *std.Build) void {
     const tsan_run = b.addRunArtifact(tsan_tests);
     useLocalVulkan(b, tsan_run);
     const tsan_lib_run = b.addRunArtifact(b.addTest(.{ .root_module = tsan_lib, .filters = &.{filter orelse "cpu"}, .use_llvm = true }));
+    // KNOWN ISSUE (2026-12-17), patch in progress upstream: ThreadSanitizer can report false races
+    // on large buffers that grow. Zig 0.17.1's bundled libtsan (LLVM 22) does not intercept mremap.
+    // LLVM fixed it (llvm/llvm-project#230705, PR #230707, merged 2026-12-03); we wait for a Zig
+    // release that ships it, then rerun provenance lab/tsan. Details: provenance finding F47.
     const tsan_step = b.step("test-tsan", "Run the CPU-side (threaded) tests under ThreadSanitizer");
     tsan_step.dependOn(&tsan_run.step);
     tsan_step.dependOn(&tsan_lib_run.step);
